@@ -3,6 +3,8 @@
 Linux:
 - `--no-rules` to skip installing and cleaning up nftables/iptables
   rules, for users who manage their own. (#28)
+- `DPIBREAK_PID_FILE` and `DPIBREAK_LOG_FILE` to override the pid file
+  and daemon log file paths.
 
 ### Changed
 Linux:

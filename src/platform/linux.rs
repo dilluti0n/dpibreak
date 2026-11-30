@@ -6,6 +6,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::{
     os::fd::{AsRawFd, OwnedFd},
+    path::PathBuf,
     sync::LazyLock,
 };
 
@@ -21,8 +22,18 @@ use crate::opt;
 use crate::pkt;
 
 const INJECT_MARK: u32 = 0xD001;
-const PID_FILE: &str = "/run/dpibreak.pid"; // TODO: unmagic this
 const PKG_NAME: &str = env!("CARGO_PKG_NAME");
+
+fn path_from_env(name: &str, default: &str) -> PathBuf {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from(default), PathBuf::from)
+}
+
+static PID_FILE: LazyLock<PathBuf> =
+    LazyLock::new(|| path_from_env("DPIBREAK_PID_FILE", "/run/dpibreak.pid"));
+static LOG_FILE: LazyLock<PathBuf> =
+    LazyLock::new(|| path_from_env("DPIBREAK_LOG_FILE", "/var/log/dpibreak.log"));
 
 fn lock_pid_file() -> Result<()> {
     use libc_s::flock;
@@ -31,12 +42,13 @@ fn lock_pid_file() -> Result<()> {
         .write(true)
         .create(true)
         .truncate(false)
-        .open(PID_FILE)?;
+        .open(&*PID_FILE)?;
 
     if flock(pid_file.as_raw_fd(), libc::LOCK_NB | libc::LOCK_EX).is_err() {
-        let existing_pid = std::fs::read_to_string(PID_FILE)?;
+        let existing_pid = std::fs::read_to_string(&*PID_FILE)?;
         anyhow::bail!(
-            "Fail to lock {PID_FILE}: {PKG_NAME} already running with PID {}",
+            "Fail to lock {}: {PKG_NAME} already running with PID {}",
+            PID_FILE.display(),
             existing_pid.trim()
         );
     }
@@ -291,16 +303,17 @@ fn daemonize_1() -> Result<()> {
     use daemonize::Daemonize;
     use std::fs;
 
-    const DAEMON_PREFIX: &str = "/var/log";
-
-    fs::create_dir_all(DAEMON_PREFIX).context("daemonize")?;
+    if let Some(dir) = LOG_FILE.parent() {
+        fs::create_dir_all(dir).context("daemonize")?;
+    }
     let log_file = OpenOptions::new()
         .create(true)
         .write(true)
-        .open(format!("{DAEMON_PREFIX}/{PKG_NAME}.log"))?;
+        .truncate(false)
+        .open(&*LOG_FILE)?;
 
     let daemonize = Daemonize::new()
-        .pid_file(PID_FILE)
+        .pid_file(&*PID_FILE)
         .chown_pid_file(true)
         .stdout(log_file.try_clone()?);
 
