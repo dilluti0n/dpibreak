@@ -302,7 +302,6 @@ fn daemonize_1() -> Result<()> {
     let daemonize = Daemonize::new()
         .pid_file(PID_FILE)
         .chown_pid_file(true)
-        .working_directory(DAEMON_PREFIX)
         .stdout(log_file.try_clone()?);
 
     daemonize.start()?;
