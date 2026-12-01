@@ -19,6 +19,8 @@ PREFIX ?= /usr/local
 MANPREFIX ?= $(PREFIX)/share/man
 
 BUILD_TARGET ?= x86_64-unknown-linux-musl
+# Must handle BUILD_TARGET binaries, e.g. llvm-strip when cross-building.
+STRIP ?= strip
 
 PROJECT = DPIBreak
 PROG = dpibreak
@@ -68,7 +70,7 @@ tarball:
 	mkdir -p "$(STAGE)"
 	cp "target/$(BUILD_TARGET)/release/$(PROG)" $(MAN) \
 	   README.md CHANGELOG.md COPYING Makefile "$(STAGE)"
-	strip --strip-unneeded "$(STAGE)/$(PROG)"
+	$(STRIP) --strip-unneeded "$(STAGE)/$(PROG)"
 	tar -C "$(DISTDIR)" \
 	    --sort=name \
 	    --mtime="@$(SOURCE_DATE_EPOCH)" \
@@ -82,6 +84,8 @@ tarball:
 	  echo "Target:       $(BUILD_TARGET)"; \
 	  echo "Rustc:        $$(rustc $(TOOLCHAIN) --version)"; \
 	  echo "Cargo:        $$(cargo $(TOOLCHAIN) --version)"; \
+	  echo "Strip:        $$($(STRIP) --version | sed -n -e 1p \
+	    -e 's/^ *\(LLVM version\)/\1/p' | paste -sd ' ' -)"; \
 	  echo "Date:         $$(date -u -d @$(SOURCE_DATE_EPOCH) +%Y-%m-%dT%H:%M:%SZ)"; \
 	  echo "Host:         $$(uname -srvmo)"; \
 	  case "$(BUILD_TARGET)" in \
