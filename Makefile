@@ -39,6 +39,19 @@ VERSION := $(shell cargo metadata --format-version=1 --no-deps \
 		| jq -r '.packages[] | select(.name == "dpibreak") | .version')
 endif
 
+# rustup toolchain to build with, e.g. the Rustc version recorded in
+# the .buildinfo of the release to reproduce.
+TOOLCHAIN = $(if $(RUSTC_VERSION),+$(RUSTC_VERSION))
+
+# For reproducible build, keep the build host's paths out of the
+# binary. With rust-src installed, rustc points std paths at the local
+# sysroot. Map them back to what a toolchain without it uses.
+CARGO_HOME ?= $(HOME)/.cargo
+RUST_SYSROOT := $(shell rustc $(TOOLCHAIN) --print sysroot)
+RUST_COMMIT := $(shell rustc $(TOOLCHAIN) -vV | sed -n 's/^commit-hash: //p')
+export RUSTFLAGS += --remap-path-prefix=$(CARGO_HOME)=/cargo \
+	--remap-path-prefix=$(RUST_SYSROOT)/lib/rustlib/src/rust=/rustc/$(RUST_COMMIT)
+
 ifneq ($(wildcard .git),)
 SOURCE_DATE_EPOCH := $(shell git log -1 --format=%ct)
 export SOURCE_DATE_EPOCH
@@ -50,7 +63,7 @@ ARCHIVE  = $(DISTNAME)-$(BUILD_TARGET)
 STAGE    = $(DISTDIR)/$(DISTNAME)
 
 tarball:
-	cargo build --release --locked --target "$(BUILD_TARGET)"
+	cargo $(TOOLCHAIN) build --release --locked --target "$(BUILD_TARGET)"
 	rm -rf "$(STAGE)"
 	mkdir -p "$(STAGE)"
 	cp "target/$(BUILD_TARGET)/release/$(PROG)" $(MAN) \
@@ -67,8 +80,8 @@ tarball:
 	  echo "Version:      $(VERSION)"; \
 	  echo "Commit:       $$(git rev-parse HEAD)"; \
 	  echo "Target:       $(BUILD_TARGET)"; \
-	  echo "Rustc:        $$(rustc --version)"; \
-	  echo "Cargo:        $$(cargo --version)"; \
+	  echo "Rustc:        $$(rustc $(TOOLCHAIN) --version)"; \
+	  echo "Cargo:        $$(cargo $(TOOLCHAIN) --version)"; \
 	  echo "Date:         $$(date -u -d @$(SOURCE_DATE_EPOCH) +%Y-%m-%dT%H:%M:%SZ)"; \
 	  echo "Host:         $$(uname -srvmo)"; \
 	  case "$(BUILD_TARGET)" in \
