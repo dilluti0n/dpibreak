@@ -100,6 +100,13 @@ expected. It can be useful if your router/firewall provides an option
 to disable TCP checksum verification. Implicitly enables
 .BR \-\-fake .
 .TP
+.B \-\-fake\-sni \fI<domain>\fR
+Override the Server Name Indication (SNI) hostname of
+.B fake
+ClientHello packets. Implicitly enables
+.BR \-\-fake .
+(Default: www.microsoft.com)
+.TP
 .BR \-o ", " \-\-segment-order " \fI<u32,u32,...>\fR"
 Specify the order in which TCP segments of the TLS ClientHello are
 transmitted. The argument is a comma-separated list of byte offsets,

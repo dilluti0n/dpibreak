@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dilluti0n <hskimse1@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::sync::LazyLock;
+
 use anyhow::Result;
 use log::{debug, warn};
 
@@ -58,6 +60,46 @@ const DEFAULT_FAKE_TLS_CLIENTHELLO: &[u8] = &[
 ];
 
 const AUTOTTL_DELTA: u8 = 1;
+const SNI_EXT_START: usize = 116;
+const SNI_EXT_END: usize = 142;
+
+static FAKE_TLS_CLIENTHELLO: LazyLock<Vec<u8>> =
+    LazyLock::new(|| build_fake_clienthello(opt::fake_sni()));
+
+pub fn init() {
+    LazyLock::force(&FAKE_TLS_CLIENTHELLO);
+}
+
+fn build_fake_clienthello(sni: &str) -> Vec<u8> {
+    let host = sni.as_bytes();
+    let host_len =
+        u16::try_from(host.len()).expect("SNI length validated to 1..=253 in opt::Opt::parse");
+    let list_len = host_len + 3;
+    let ext_len = host_len + 5;
+
+    let mut pkt = Vec::with_capacity(
+        DEFAULT_FAKE_TLS_CLIENTHELLO.len() - (SNI_EXT_END - SNI_EXT_START) + 9 + host.len(),
+    );
+    pkt.extend_from_slice(&DEFAULT_FAKE_TLS_CLIENTHELLO[..SNI_EXT_START]);
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+    pkt.extend_from_slice(&ext_len.to_be_bytes());
+    pkt.extend_from_slice(&list_len.to_be_bytes());
+    pkt.push(0x00);
+    pkt.extend_from_slice(&host_len.to_be_bytes());
+    pkt.extend_from_slice(host);
+    pkt.extend_from_slice(&DEFAULT_FAKE_TLS_CLIENTHELLO[SNI_EXT_END..]);
+
+    let total = pkt.len();
+    let rec_len = u16::try_from(total - 5).expect("record length fits in u16");
+    let hs_len = u32::try_from(total - 9).expect("handshake length fits in u24");
+    let exts_len = u16::try_from(total - SNI_EXT_START).expect("extensions length fits in u16");
+
+    pkt[3..5].copy_from_slice(&rec_len.to_be_bytes());
+    pkt[6..9].copy_from_slice(&hs_len.to_be_bytes()[1..4]);
+    pkt[SNI_EXT_START - 2..SNI_EXT_START].copy_from_slice(&exts_len.to_be_bytes());
+
+    pkt
+}
 
 fn daddr_hop(view: &PktView) -> hoptab::HopResult<u8> {
     hoptab::find(view.daddr())
@@ -65,7 +107,7 @@ fn daddr_hop(view: &PktView) -> hoptab::HopResult<u8> {
 
 /// Returns `Ok(false)` if no fake packet should be sent (e.g. ttl ==
 /// 0).
-pub fn fake_clienthello(
+pub(super) fn fake_clienthello(
     view: &PktView,
     start: u32,
     end: Option<u32>,
@@ -95,7 +137,8 @@ pub fn fake_clienthello(
         return Ok(false);
     }
 
-    let fake_len = DEFAULT_FAKE_TLS_CLIENTHELLO.len() as u32;
+    let fake_payload = FAKE_TLS_CLIENTHELLO.as_slice();
+    let fake_len = fake_payload.len() as u32;
     if start >= fake_len {
         debug!("fake: segment start {start} beyond fake payload ({fake_len}); skip");
         return Ok(false);
@@ -107,10 +150,23 @@ pub fn fake_clienthello(
         start,
         end,
         out_buf,
-        Some(DEFAULT_FAKE_TLS_CLIENTHELLO),
+        Some(fake_payload),
         Some(ttl),
         tcp_checksum,
     )?;
 
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_default_clienthello() {
+        assert_eq!(
+            build_fake_clienthello("www.microsoft.com"),
+            DEFAULT_FAKE_TLS_CLIENTHELLO
+        );
+    }
 }

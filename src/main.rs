@@ -40,6 +40,7 @@ fn main_1() -> Result<()> {
     log::init();
     let opt = opt::Opt::from_args()?;
     let initialized = opt.set_opt()?;
+    pkt::fake::init();
     log::set_level(opt::log_level());
     splash_banner();
     platform::bootstrap()?;

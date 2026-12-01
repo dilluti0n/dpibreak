@@ -228,6 +228,7 @@ options! {
     copy fake_ttl: u8 = 8;
     copy fake_autottl: bool = false;
     copy fake_badsum: bool = false;
+    str fake_sni: String = "www.microsoft.com";
     #[cfg(target_os = "linux")]
     copy queue_num: u16 = 1;
     #[cfg(target_os = "linux")]
@@ -318,6 +319,18 @@ impl Opt {
                     opt.fake = true;
                     opt.fake_badsum = true;
                 }
+                Long("fake-sni") => {
+                    opt.fake = true;
+                    let s: String = take_value(&mut parser, &name)?;
+                    // RFC 1035 DNS/SNI max length (253 bytes); keeps fake payload below MTU.
+                    if s.is_empty() || s.len() > 253 {
+                        anyhow::bail!(
+                            "argument: {name}: must be 1 to 253 bytes long (got {})",
+                            s.len()
+                        );
+                    }
+                    opt.fake_sni = s;
+                }
 
                 #[cfg(target_os = "linux")]
                 Long("queue-num") => {
@@ -403,6 +416,10 @@ fn usage() {
         "  --fake-badsum                           Modifies the TCP checksum of the fake packet to an invalid value"
     );
     println!(
+        "  --fake-sni <domain>                     Override SNI of fake clienthello (default: {})",
+        d.fake_sni
+    );
+    println!(
         "  -o, --segment-order <u32,u32,...>       Byte offsets defining segment boundaries and transmission order."
     );
     println!(
@@ -444,6 +461,8 @@ mod tests {
 
     #[test]
     fn rejects() {
+        let too_long = "a".repeat(254);
+
         for args in [
             &["--bogus"][..],
             &["positional"],
@@ -451,6 +470,9 @@ mod tests {
             &["--fake-ttl"],
             &["--fake-ttl=x"],
             &["--fake-ttl=256"],
+            &["--fake-sni"],
+            &["--fake-sni="],
+            &["--fake-sni", too_long.as_str()],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }

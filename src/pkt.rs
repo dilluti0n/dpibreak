@@ -24,7 +24,7 @@ use crate::opt;
 use crate::platform;
 use crate::tls;
 
-mod fake;
+pub mod fake;
 mod hoptab;
 
 struct PktView<'a> {

@@ -65,8 +65,9 @@ examples that help illustrate the rules.
 
 ### Fake
 
-Enable fake ClientHello packet (with SNI `www.microsoft.com`)
-injection to fool stateful DPI equipment.
+Enable fake ClientHello packet (with SNI `www.microsoft.com` by default,
+customizable via `--fake-sni`) injection to fool stateful DPI
+equipment.
 
 For typical usage, use `-a, --fake-autottl`.
 
