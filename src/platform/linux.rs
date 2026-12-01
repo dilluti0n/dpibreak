@@ -88,13 +88,15 @@ fn open_log_file() -> Result<File> {
 
     // Truncate only after the pid file is locked, so that a second
     // instance does not wipe the log of the running one.
-    log_file.set_len(0)?;
+    if log_file.metadata()?.is_file() {
+        log_file.set_len(0)?;
+    }
 
     Ok(log_file)
 }
 
 fn daemonize(pid_file: Option<File>) -> Result<()> {
-    let log_file = open_log_file()?;
+    let log_file = open_log_file().with_context(|| LOG_FILE.display().to_string())?;
     let daemon = daemon::daemonize()?;
 
     write_pid_file(pid_file)?;
