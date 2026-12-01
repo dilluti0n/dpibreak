@@ -6,7 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::{
     os::fd::{AsRawFd, OwnedFd},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::LazyLock,
 };
 
@@ -36,8 +36,13 @@ static PID_FILE: LazyLock<PathBuf> =
 static LOG_FILE: LazyLock<PathBuf> =
     LazyLock::new(|| path_from_env("DPIBREAK_LOG_FILE", "/var/log/dpibreak.log"));
 
-fn lock_pid_file() -> Result<File> {
+/// Returns `None` if the pid file is /dev/null, which skips the lock.
+fn lock_pid_file() -> Result<Option<File>> {
     use libc_s::flock;
+
+    if PID_FILE.as_path() == Path::new("/dev/null") {
+        return Ok(None);
+    }
 
     let pid_file = OpenOptions::new()
         .write(true)
@@ -54,10 +59,14 @@ fn lock_pid_file() -> Result<File> {
         );
     }
 
-    Ok(pid_file)
+    Ok(Some(pid_file))
 }
 
-fn write_pid_file(pid_file: File) -> Result<()> {
+fn write_pid_file(pid_file: Option<File>) -> Result<()> {
+    let Some(pid_file) = pid_file else {
+        return Ok(());
+    };
+
     pid_file.set_len(0)?;
     writeln!(&pid_file, "{}", std::process::id())?;
     pid_file.sync_all()?;
@@ -84,7 +93,7 @@ fn open_log_file() -> Result<File> {
     Ok(log_file)
 }
 
-fn daemonize(pid_file: File) -> Result<()> {
+fn daemonize(pid_file: Option<File>) -> Result<()> {
     let log_file = open_log_file()?;
     let daemon = daemon::daemonize()?;
 

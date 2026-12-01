@@ -216,7 +216,10 @@ Use a custom NFQUEUE on Linux:
 .B DPIBREAK_PID_FILE
 Path of the pid file. Defaults to
 .IR /run/dpibreak.pid .
-Linux only.
+If set to
+.IR /dev/null ,
+no pid file is written and nothing stops another instance from
+running. Linux only.
 .TP
 .B DPIBREAK_LOG_FILE
 Path of the daemon log file. Defaults to
