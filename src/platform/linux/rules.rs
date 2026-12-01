@@ -11,7 +11,6 @@ mod iptables;
 
 use iptables::{IPTables, cleanup_xt_u32};
 
-use super::INJECT_MARK;
 use crate::opt;
 
 const DPIBREAK_CHAIN: &str = "DPIBREAK";
@@ -149,10 +148,11 @@ pub fn nft_cleanup() -> Result<()> {
 
 fn install_nft_rules() -> Result<()> {
     let queue_num = opt::queue_num();
+    let mark = opt::mark();
     let rule = format!(
         r#"add table inet {DPIBREAK_TABLE}
 add chain inet {DPIBREAK_TABLE} OUTPUT {{ type filter hook output priority 0; policy accept; }}
-add rule inet {DPIBREAK_TABLE} OUTPUT meta mark {INJECT_MARK} return
+add rule inet {DPIBREAK_TABLE} OUTPUT meta mark {mark} return
 add rule inet {DPIBREAK_TABLE} OUTPUT tcp dport 443 @ih,0,8 0x16 @ih,40,8 0x01 queue num {queue_num} bypass"#
     );
     nft(&rule)?;
@@ -177,7 +177,7 @@ impl IPTables {
     fn install(&self) -> Result<()> {
         let q_num = crate::opt::queue_num().to_string();
         // prevent inf loop
-        let mark = format!("{:#x}", INJECT_MARK);
+        let mark = crate::opt::mark().to_string();
 
         let mut rule = vec![
             "-p",

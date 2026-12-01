@@ -22,7 +22,6 @@ mod daemon;
 use crate::opt;
 use crate::pkt;
 
-const INJECT_MARK: u32 = 0xD001;
 const PKG_NAME: &str = env!("CARGO_PKG_NAME");
 
 fn path_from_env(name: &str, default: &str) -> PathBuf {
@@ -131,7 +130,7 @@ static RAW4: LazyLock<Socket> = LazyLock::new(|| {
     let sock = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::TCP)).expect("create raw4");
 
     sock.set_header_included_v4(true).expect("IP_HDRINCL");
-    sock.set_mark(INJECT_MARK).expect("SO_MARK");
+    sock.set_mark(opt::mark().0).expect("SO_MARK");
 
     sock
 });
@@ -145,7 +144,7 @@ static RAW6: LazyLock<Socket> = LazyLock::new(|| {
         );
         warn!("Cause: {e}");
     }
-    sock.set_mark(INJECT_MARK).expect("SO_MARK");
+    sock.set_mark(opt::mark().0).expect("SO_MARK");
 
     sock
 });
@@ -261,9 +260,9 @@ pub fn run() -> Result<()> {
         // The user routes ClientHello to the queue; it is then
         // checked in userspace (IS_U32_SUPPORTED stays false).
         info!(
-            "rules: skipped (--no-rules); queue num {}, inject mark {:#x}",
+            "rules: skipped (--no-rules); queue num {}, inject mark {}",
             opt::queue_num(),
-            INJECT_MARK
+            opt::mark()
         );
         None
     } else {

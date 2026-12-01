@@ -136,12 +136,19 @@ Do not install or clean up any nftables/iptables rules. You are
 responsible for sending outgoing TLS ClientHello packets to the NFQUEUE
 selected by
 .B \-\-queue\-num
-and for excluding packets injected by DPIBreak, which carry firewall
-mark
-.BR 0xd001 ,
+and for excluding packets injected by DPIBreak, which carry the
+firewall mark selected by
+.BR \-\-mark ,
 e.g.
 .B meta mark 0xd001 return
 in nftables. ClientHello detection is then done in userspace.
+.TP
+.B \-\-mark \fI<u32>\fR
+.Linux only.
+Firewall mark set on packets injected by DPIBreak, so that the rules
+do not queue them again. Decimal, or hexadecimal with a
+.B 0x
+prefix. Must not be zero. (Default: 0xd001)
 .TP
 .B \-\-log\-level \fI<debug|info|warning|error>\fR
 Set the logging level (Default: warning).

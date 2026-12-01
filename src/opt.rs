@@ -22,6 +22,43 @@ impl std::fmt::Display for Segment {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Copy, Clone, PartialEq)]
+pub struct Mark(pub u32);
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, thiserror::Error)]
+pub enum ParseMarkError {
+    #[error(transparent)]
+    Int(#[from] std::num::ParseIntError),
+    #[error("must not be zero")]
+    Zero,
+}
+
+/// Decimal, or hexadecimal with a `0x` prefix.
+#[cfg(target_os = "linux")]
+impl std::str::FromStr for Mark {
+    type Err = ParseMarkError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let v = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            Some(hex) => u32::from_str_radix(hex, 16)?,
+            None => s.parse()?,
+        };
+        if v == 0 {
+            return Err(ParseMarkError::Zero);
+        }
+        Ok(Self(v))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for Mark {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{:#x}", self.0)
+    }
+}
+
 impl std::fmt::Debug for Segment {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "{self}")
@@ -235,6 +272,8 @@ options! {
     str nft_command: String = "nft";
     #[cfg(target_os = "linux")]
     copy no_rules: bool = false;
+    #[cfg(target_os = "linux")]
+    copy mark: Mark = Mark(0xd001);
     ref segment_order: SegmentOrder = SegmentOrder::new("0,1").expect("default is valid");
 }
 
@@ -347,6 +386,11 @@ impl Opt {
                     opt.no_rules = true;
                 }
 
+                #[cfg(target_os = "linux")]
+                Long("mark") => {
+                    opt.mark = take_value(&mut parser, &name)?;
+                }
+
                 _ => {
                     return Err(arg.unexpected().into());
                 }
@@ -398,6 +442,11 @@ fn usage() {
     );
     #[cfg(target_os = "linux")]
     println!("  --no-rules                              Do not install nftables/iptables rules");
+    #[cfg(target_os = "linux")]
+    println!(
+        "  --mark        <u32>                     Firewall mark of injected packets (default: {})",
+        d.mark
+    );
     println!(
         "  --log-level <debug|info|warning|error>    (default: {})",
         d.log_level
@@ -473,6 +522,10 @@ mod tests {
             &["--fake-sni"],
             &["--fake-sni="],
             &["--fake-sni", too_long.as_str()],
+            #[cfg(target_os = "linux")]
+            &["--mark=0"],
+            #[cfg(target_os = "linux")]
+            &["--mark=0x"],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }
