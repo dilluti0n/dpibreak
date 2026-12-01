@@ -27,7 +27,9 @@
 //! [`HopLookupError::NotFound`] occurs. Other than these cases, it
 //! will not occur.
 
-use log::{debug, error};
+#[cfg(debug_assertions)]
+use log::debug;
+use log::error;
 use std::fmt;
 use std::net::IpAddr;
 use std::net::{Ipv4Addr, Ipv6Addr};
