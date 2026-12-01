@@ -194,8 +194,12 @@ impl IPTables {
         if iptables::is_u32_supported(self) {
             const U32: &str = "0>>22&0x3C @ 12>>26&0x3C @ 0>>24&0xFF=0x16 && \
                            0>>22&0x3C @ 12>>26&0x3C @ 2>>24&0xFF=0x01";
+            // The IPv6 header has a fixed length of 40 bytes.
+            const U32_V6: &str = "52>>26&0x3C @ 40>>24&0xFF=0x16 && \
+                              52>>26&0x3C @ 42>>24&0xFF=0x01";
 
-            rule.extend_from_slice(&["-m", "u32", "--u32", U32]);
+            let u32 = if self.is_ipv6() { U32_V6 } else { U32 };
+            rule.extend_from_slice(&["-m", "u32", "--u32", u32]);
         }
 
         self.new_chain("mangle", DPIBREAK_CHAIN)?;

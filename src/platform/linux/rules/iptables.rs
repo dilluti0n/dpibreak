@@ -12,12 +12,14 @@ static IS_XT_U32_LOADED_BY_US: AtomicBool = AtomicBool::new(false);
 
 pub struct IPTables {
     cmd: &'static str,
+    is_ipv6: bool,
 }
 
 impl IPTables {
     pub fn new(is_ipv6: bool) -> Result<Self> {
         Ok(Self {
             cmd: if is_ipv6 { "ip6tables" } else { "iptables" },
+            is_ipv6,
         })
     }
 
@@ -63,6 +65,10 @@ impl IPTables {
 
     pub fn cmd(&self) -> &'static str {
         self.cmd
+    }
+
+    pub fn is_ipv6(&self) -> bool {
+        self.is_ipv6
     }
 }
 
