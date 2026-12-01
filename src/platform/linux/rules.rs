@@ -192,11 +192,13 @@ impl IPTables {
         ];
 
         if iptables::is_u32_supported(self) {
+            // Payload byte 0 is 0x16 (handshake) and byte 5 is 0x01
+            // (ClientHello); `2&0xFF` is the last byte of the word at 2.
             const U32: &str = "0>>22&0x3C @ 12>>26&0x3C @ 0>>24&0xFF=0x16 && \
-                           0>>22&0x3C @ 12>>26&0x3C @ 2>>24&0xFF=0x01";
+                           0>>22&0x3C @ 12>>26&0x3C @ 2&0xFF=0x01";
             // The IPv6 header has a fixed length of 40 bytes.
             const U32_V6: &str = "52>>26&0x3C @ 40>>24&0xFF=0x16 && \
-                              52>>26&0x3C @ 42>>24&0xFF=0x01";
+                              52>>26&0x3C @ 42&0xFF=0x01";
 
             let u32 = if self.is_ipv6() { U32_V6 } else { U32 };
             rule.extend_from_slice(&["-m", "u32", "--u32", u32]);
