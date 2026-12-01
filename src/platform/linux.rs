@@ -130,7 +130,6 @@ static RAW4: LazyLock<Socket> = LazyLock::new(|| {
     let sock = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::TCP)).expect("create raw4");
 
     sock.set_header_included_v4(true).expect("IP_HDRINCL");
-    sock.set_mark(opt::mark().0).expect("SO_MARK");
 
     sock
 });
@@ -144,23 +143,28 @@ static RAW6: LazyLock<Socket> = LazyLock::new(|| {
         );
         warn!("Cause: {e}");
     }
-    sock.set_mark(opt::mark().0).expect("SO_MARK");
 
     sock
 });
 
-pub fn send_to_raw(pkt: &[u8], dst: std::net::IpAddr) -> Result<()> {
+/// `mark` is the firewall mark of the packet being replaced. Keep it,
+/// as policy routing (e.g. the network ID on Android) may depend on it.
+pub fn send_to_raw(pkt: &[u8], dst: std::net::IpAddr, mark: u32) -> Result<()> {
     use std::net::*;
+
+    let mark = mark | opt::mark().0;
 
     match dst {
         IpAddr::V4(dst) => {
             let addr = SocketAddr::from((dst, 0u16));
 
+            RAW4.set_mark(mark)?;
             RAW4.send_to(pkt, &addr.into())?;
         }
         IpAddr::V6(dst) => {
             let addr = SocketAddr::from((dst, 0u16));
 
+            RAW6.set_mark(mark)?;
             RAW6.send_to(pkt, &addr.into())?;
         }
     }
@@ -340,6 +344,7 @@ pub fn run() -> Result<()> {
             while let Ok(mut msg) = q.recv() {
                 let verdict = handle_packet!(
                     &msg.get_payload(),
+                    msg.get_nfmark(),
                     &mut buf,
                     handled => nfq::Verdict::Drop,
                     rejected => nfq::Verdict::Accept,

@@ -124,7 +124,7 @@ fn send_to_raw_1(pkt: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn send_to_raw(pkt: &[u8], _dst: std::net::IpAddr) -> Result<()> {
+pub fn send_to_raw(pkt: &[u8], _dst: std::net::IpAddr, _mark: u32) -> Result<()> {
     send_to_raw_1(pkt)
 }
 
@@ -256,6 +256,7 @@ pub fn run() -> Result<()> {
     recv_loop!(divert, pkt => {
         crate::handle_packet!(
             &pkt.data,
+            0,
             &mut buf,
             handled => {},
             rejected => send_to_raw_1(&pkt.data)?

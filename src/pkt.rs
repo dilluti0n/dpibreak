@@ -150,19 +150,25 @@ fn build_segment(
     build_packet(view, start, end, out_buf, None, None, None)
 }
 
-fn send_segment(view: &PktView, start: u32, end: Option<u32>, buf: &mut Vec<u8>) -> Result<()> {
+fn send_segment(
+    view: &PktView,
+    start: u32,
+    end: Option<u32>,
+    mark: u32,
+    buf: &mut Vec<u8>,
+) -> Result<()> {
     use platform::send_to_raw;
 
     if opt::fake() && fake::fake_clienthello(view, start, end, buf)? {
-        send_to_raw(buf, view.daddr())?;
+        send_to_raw(buf, view.daddr(), mark)?;
     }
     build_segment(view, start, end, buf)?;
-    send_to_raw(buf, view.daddr())?;
+    send_to_raw(buf, view.daddr(), mark)?;
 
     Ok(())
 }
 
-fn send_split(view: &PktView, order: &[opt::Segment], buf: &mut Vec<u8>) -> Result<()> {
+fn send_split(view: &PktView, order: &[opt::Segment], mark: u32, buf: &mut Vec<u8>) -> Result<()> {
     let payload_len = view.tcp.payload().len() as u32;
 
     for &opt::Segment(start, end) in order {
@@ -178,7 +184,7 @@ fn send_split(view: &PktView, order: &[opt::Segment], buf: &mut Vec<u8>) -> Resu
         } else {
             Some(end)
         };
-        send_segment(view, start, end, buf)?;
+        send_segment(view, start, end, mark, buf)?;
         if end.is_some() {
             std::thread::sleep(std::time::Duration::from_millis(opt::delay_ms()));
         }
@@ -231,8 +237,9 @@ pub fn put_hop(pkt: &[u8]) {
     }
 }
 
-/// Return Ok(true) if packet is handled
-pub fn handle_packet(pkt: &[u8], buf: &mut Vec<u8>) -> Result<bool> {
+/// Return Ok(true) if packet is handled. `mark` is the firewall mark of
+/// `pkt`, kept on the packets sent in its place.
+pub fn handle_packet(pkt: &[u8], mark: u32, buf: &mut Vec<u8>) -> Result<bool> {
     let view = PktView::from_raw(pkt)?;
 
     // Checked even when the kernel already filtered ClientHello:
@@ -245,15 +252,15 @@ pub fn handle_packet(pkt: &[u8], buf: &mut Vec<u8>) -> Result<bool> {
     // TODO: if clienthello packet has been (unlikely) fragmented,
     // we should find the second part and drop, reassemble it here.
 
-    send_split(&view, opt::segment_order().segments(), buf)?;
+    send_split(&view, opt::segment_order().segments(), mark, buf)?;
 
     Ok(true)
 }
 
 #[macro_export]
 macro_rules! handle_packet {
-    ($bytes:expr, $buf:expr, handled => $on_handled:expr, rejected => $on_rejected:expr $(,)?) => {{
-        match $crate::pkt::handle_packet($bytes, $buf) {
+    ($bytes:expr, $mark:expr, $buf:expr, handled => $on_handled:expr, rejected => $on_rejected:expr $(,)?) => {{
+        match $crate::pkt::handle_packet($bytes, $mark, $buf) {
             Ok(true) => $on_handled,
             Ok(false) => $on_rejected,
             Err(e) => {

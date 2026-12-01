@@ -273,7 +273,7 @@ options! {
     #[cfg(target_os = "linux")]
     copy no_rules: bool = false;
     #[cfg(target_os = "linux")]
-    copy mark: Mark = Mark(0xd001);
+    copy mark: Mark = Mark(0x4000_0000);
     ref segment_order: SegmentOrder = SegmentOrder::new("0,1").expect("default is valid");
 }
 
@@ -444,7 +444,7 @@ fn usage() {
     println!("  --no-rules                              Do not install nftables/iptables rules");
     #[cfg(target_os = "linux")]
     println!(
-        "  --mark        <u32>                     Firewall mark of injected packets (default: {})",
+        "  --mark        <u32>                     Firewall mark bits set on injected packets (default: {})",
         d.mark
     );
     println!(

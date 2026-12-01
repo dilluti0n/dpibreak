@@ -137,18 +137,20 @@ responsible for sending outgoing TLS ClientHello packets to the NFQUEUE
 selected by
 .B \-\-queue\-num
 and for excluding packets injected by DPIBreak, which carry the
-firewall mark selected by
+firewall mark bits selected by
 .BR \-\-mark ,
 e.g.
-.B meta mark 0xd001 return
+.B meta mark & 0x40000000 == 0x40000000 return
 in nftables. ClientHello detection is then done in userspace.
 .TP
 .B \-\-mark \fI<u32>\fR
 .Linux only.
-Firewall mark set on packets injected by DPIBreak, so that the rules
-do not queue them again. Decimal, or hexadecimal with a
+Firewall mark bits set on packets injected by DPIBreak, so that the
+rules do not queue them again. They are ORed into the mark of the
+packet being replaced, so choose bits that policy routing and other
+firewall rules do not use. Decimal, or hexadecimal with a
 .B 0x
-prefix. Must not be zero. (Default: 0xd001)
+prefix. Must not be zero. (Default: 0x40000000)
 .TP
 .B \-\-log\-level \fI<debug|info|warning|error>\fR
 Set the logging level (Default: warning).
