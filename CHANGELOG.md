@@ -6,12 +6,16 @@ Linux:
 - `DPIBREAK_PID_FILE` and `DPIBREAK_LOG_FILE` to override the pid file
   and daemon log file paths. Set `DPIBREAK_PID_FILE=/dev/null` to skip
   the pid file.
+- `--mark` to choose the firewall mark bits set on injected packets.
 
 ### Changed
 Linux:
 - nftables: ClientHello forwarded through this host (e.g. a
   WireGuard/VPN server or a router) is now handled too, as it already
   was on the iptables path. (#31)
+- Injected packets keep the firewall mark of the packet they replace,
+  with `0x40000000` ORed in, instead of a fixed `0xd001`. Policy
+  routing by mark, as on Android, now applies to them too.
 
 ## [DPIBreak v0.6.2] - 2026-07-15
 ### Changed
