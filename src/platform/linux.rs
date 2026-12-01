@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use log::{error, info, warn};
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::{
     os::fd::{AsRawFd, OwnedFd},
@@ -17,6 +17,7 @@ mod rules;
 mod rxring;
 #[macro_use]
 mod libc_s;
+mod daemon;
 
 use crate::opt;
 use crate::pkt;
@@ -35,7 +36,7 @@ static PID_FILE: LazyLock<PathBuf> =
 static LOG_FILE: LazyLock<PathBuf> =
     LazyLock::new(|| path_from_env("DPIBREAK_LOG_FILE", "/var/log/dpibreak.log"));
 
-fn lock_pid_file() -> Result<()> {
+fn lock_pid_file() -> Result<File> {
     use libc_s::flock;
 
     let pid_file = OpenOptions::new()
@@ -53,11 +54,44 @@ fn lock_pid_file() -> Result<()> {
         );
     }
 
+    Ok(pid_file)
+}
+
+fn write_pid_file(pid_file: File) -> Result<()> {
     pid_file.set_len(0)?;
     writeln!(&pid_file, "{}", std::process::id())?;
     pid_file.sync_all()?;
 
     std::mem::forget(pid_file); // Tell std to do not close the file
+
+    Ok(())
+}
+
+fn open_log_file() -> Result<File> {
+    if let Some(dir) = LOG_FILE.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let log_file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&*LOG_FILE)?;
+
+    // Truncate only after the pid file is locked, so that a second
+    // instance does not wipe the log of the running one.
+    log_file.set_len(0)?;
+
+    Ok(log_file)
+}
+
+fn daemonize(pid_file: File) -> Result<()> {
+    let log_file = open_log_file()?;
+    let daemon = daemon::daemonize()?;
+
+    write_pid_file(pid_file)?;
+    daemon.ready(&log_file)?;
+
+    info!("start as daemon: pid {}", std::process::id());
 
     Ok(())
 }
@@ -72,10 +106,11 @@ fn exit_if_not_root() {
 /// Bootstraps that don't require cleanup after load global opts
 pub fn bootstrap() -> Result<()> {
     exit_if_not_root();
-    if !opt::daemon() {
-        lock_pid_file()?;
+    let pid_file = lock_pid_file()?;
+    if opt::daemon() {
+        daemonize(pid_file).context("fail to start as daemon")?;
     } else {
-        daemonize();
+        write_pid_file(pid_file)?;
     }
 
     Ok(())
@@ -296,45 +331,6 @@ pub fn run() -> Result<()> {
     q.unbind(opt::queue_num())?;
 
     Ok(())
-}
-
-// TODO: detach daemonize crate and lock pid file with lock_pid_file
-fn daemonize_1() -> Result<()> {
-    use daemonize::Daemonize;
-    use std::fs;
-
-    if let Some(dir) = LOG_FILE.parent() {
-        fs::create_dir_all(dir).context("daemonize")?;
-    }
-    let log_file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&*LOG_FILE)?;
-
-    let daemonize = Daemonize::new()
-        .pid_file(&*PID_FILE)
-        .chown_pid_file(true)
-        .stdout(log_file.try_clone()?);
-
-    daemonize.start()?;
-    log_file.set_len(0)?;
-
-    info!("start as daemon: pid {}", std::process::id());
-
-    Ok(())
-}
-
-fn daemonize() {
-    const EXIT_DAEMON_FAIL: i32 = 2;
-
-    match daemonize_1() {
-        Ok(_) => {}
-        Err(e) => {
-            error!("fail to start as daemon: {e}");
-            std::process::exit(EXIT_DAEMON_FAIL);
-        }
-    }
 }
 
 pub fn local_time() -> (i32, u8, u8, u8, u8, u8) {
