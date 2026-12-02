@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dilluti0n <hskimse1@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use log::warn;
 use std::io::Error;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -62,13 +63,17 @@ fn setup_rxring(
 }
 
 impl RxRing {
+    /// `sock_type` is SOCK_RAW or SOCK_DGRAM; [`filter`] must be written
+    /// for packets that start at the link layer or the network layer
+    /// header respectively.
     pub fn new(
+        sock_type: c_int,
         filter: &[libc::sock_filter],
         tp_block_size: u32,
         tp_block_nr: u32,
         tp_frame_size: u32,
     ) -> Result<Self, Error> {
-        let fd = libc_s::socket(AF_PACKET, SOCK_RAW, 0)?;
+        let fd = libc_s::socket(AF_PACKET, sock_type, 0)?;
         let raw = fd.as_raw_fd();
 
         setsockopt(raw, SockOpt::SO_ATTACH_FILTER(filter))?;
@@ -201,7 +206,7 @@ impl Drop for RxRing {
     fn drop(&mut self) {
         // SAFETY: ring was mmap'd with ring_size bytes
         if let Err(e) = unsafe { libc_s::munmap(self.ring as *mut _, self.ring_size) } {
-            crate::warn!("rxring: cannot munmap: {}", e.kind())
+            warn!("rxring: cannot munmap: {}", e.kind())
         }
     }
 }

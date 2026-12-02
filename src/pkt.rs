@@ -18,12 +18,13 @@
 use anyhow::Result;
 use anyhow::anyhow;
 use etherparse::{IpSlice, TcpSlice};
+use log::{debug, warn};
 
 use crate::opt;
 use crate::platform;
 use crate::tls;
 
-mod fake;
+pub mod fake;
 mod hoptab;
 
 struct PktView<'a> {
@@ -149,24 +150,30 @@ fn build_segment(
     build_packet(view, start, end, out_buf, None, None, None)
 }
 
-fn send_segment(view: &PktView, start: u32, end: Option<u32>, buf: &mut Vec<u8>) -> Result<()> {
+fn send_segment(
+    view: &PktView,
+    start: u32,
+    end: Option<u32>,
+    mark: u32,
+    buf: &mut Vec<u8>,
+) -> Result<()> {
     use platform::send_to_raw;
 
     if opt::fake() && fake::fake_clienthello(view, start, end, buf)? {
-        send_to_raw(buf, view.daddr())?;
+        send_to_raw(buf, view.daddr(), mark)?;
     }
     build_segment(view, start, end, buf)?;
-    send_to_raw(buf, view.daddr())?;
+    send_to_raw(buf, view.daddr(), mark)?;
 
     Ok(())
 }
 
-fn send_split(view: &PktView, order: &[opt::Segment], buf: &mut Vec<u8>) -> Result<()> {
+fn send_split(view: &PktView, order: &[opt::Segment], mark: u32, buf: &mut Vec<u8>) -> Result<()> {
     let payload_len = view.tcp.payload().len() as u32;
 
     for &opt::Segment(start, end) in order {
         if start >= payload_len {
-            crate::warn!(
+            warn!(
                 "send_split: segment {} exceeds payload len {payload_len}, skipping",
                 opt::Segment(start, end)
             );
@@ -177,13 +184,13 @@ fn send_split(view: &PktView, order: &[opt::Segment], buf: &mut Vec<u8>) -> Resu
         } else {
             Some(end)
         };
-        send_segment(view, start, end, buf)?;
+        send_segment(view, start, end, mark, buf)?;
         if end.is_some() {
             std::thread::sleep(std::time::Duration::from_millis(opt::delay_ms()));
         }
     }
 
-    crate::debug!(
+    debug!(
         "send_split: dst={} order={:?} tcp_payload_len={}",
         view.daddr(),
         order,
@@ -216,7 +223,7 @@ fn put_hop_1(pkt: &[u8]) -> Result<()> {
     let ttl = view.ttl();
     let hop = infer_hops(view.ttl());
 
-    crate::debug!("put_hop_1: {}: observed ttl={}, put hop={}", addr, ttl, hop);
+    debug!("put_hop_1: {}: observed ttl={}, put hop={}", addr, ttl, hop);
 
     hoptab::put(addr, hop);
 
@@ -226,40 +233,38 @@ fn put_hop_1(pkt: &[u8]) -> Result<()> {
 /// Read pkt and put ip,hop to [`HopTab`]
 pub fn put_hop(pkt: &[u8]) {
     if let Err(e) = put_hop_1(pkt) {
-        crate::warn!("put_hop: {}", e);
+        warn!("put_hop: {}", e);
     }
 }
 
-/// Return Ok(true) if packet is handled
-pub fn handle_packet(pkt: &[u8], buf: &mut Vec<u8>) -> Result<bool> {
-    #[cfg(target_os = "linux")]
-    let is_filtered = platform::is_kernel_filtered_clienthello();
-
-    #[cfg(windows)]
-    let is_filtered = true;
-
+/// Return Ok(true) if packet is handled. `mark` is the firewall mark of
+/// `pkt`, kept on the packets sent in its place.
+pub fn handle_packet(pkt: &[u8], mark: u32, buf: &mut Vec<u8>) -> Result<bool> {
     let view = PktView::from_raw(pkt)?;
 
-    if !is_filtered && !tls::is_client_hello(view.tcp.payload()) {
+    // Checked even when the kernel already filtered ClientHello:
+    // nf_queue() segments a GSO skb after the rule matched, so the
+    // rest of a large ClientHello is queued as well.
+    if !tls::is_client_hello(view.tcp.payload()) {
         return Ok(false);
     }
 
     // TODO: if clienthello packet has been (unlikely) fragmented,
     // we should find the second part and drop, reassemble it here.
 
-    send_split(&view, opt::segment_order().segments(), buf)?;
+    send_split(&view, opt::segment_order().segments(), mark, buf)?;
 
     Ok(true)
 }
 
 #[macro_export]
 macro_rules! handle_packet {
-    ($bytes:expr, $buf:expr, handled => $on_handled:expr, rejected => $on_rejected:expr $(,)?) => {{
-        match $crate::pkt::handle_packet($bytes, $buf) {
+    ($bytes:expr, $mark:expr, $buf:expr, handled => $on_handled:expr, rejected => $on_rejected:expr $(,)?) => {{
+        match $crate::pkt::handle_packet($bytes, $mark, $buf) {
             Ok(true) => $on_handled,
             Ok(false) => $on_rejected,
             Err(e) => {
-                $crate::warn!("handle_packet: {e}");
+                ::log::warn!("handle_packet: {e}");
                 $on_rejected
             }
         }

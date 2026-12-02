@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use anyhow::{Context, Result, anyhow};
+use log::info;
 use std::sync::OnceLock;
 
-use crate::log;
+use crate::log::LogLevel;
 use crate::platform;
 
-use log::LogLevel;
-
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq)]
 pub struct Segment(pub u32, pub u32);
 
 impl std::fmt::Display for Segment {
@@ -23,12 +22,50 @@ impl std::fmt::Display for Segment {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Copy, Clone, PartialEq)]
+pub struct Mark(pub u32);
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, thiserror::Error)]
+pub enum ParseMarkError {
+    #[error(transparent)]
+    Int(#[from] std::num::ParseIntError),
+    #[error("must not be zero")]
+    Zero,
+}
+
+/// Decimal, or hexadecimal with a `0x` prefix.
+#[cfg(target_os = "linux")]
+impl std::str::FromStr for Mark {
+    type Err = ParseMarkError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let v = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            Some(hex) => u32::from_str_radix(hex, 16)?,
+            None => s.parse()?,
+        };
+        if v == 0 {
+            return Err(ParseMarkError::Zero);
+        }
+        Ok(Self(v))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for Mark {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{:#x}", self.0)
+    }
+}
+
 impl std::fmt::Debug for Segment {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "{self}")
     }
 }
 
+#[derive(PartialEq)]
 pub struct SegmentOrder {
     raw: String,
     segments: Vec<Segment>,
@@ -83,6 +120,14 @@ impl SegmentOrder {
     }
 }
 
+impl std::str::FromStr for SegmentOrder {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Self::new(s)
+    }
+}
+
 impl std::fmt::Display for SegmentOrder {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "{} (", self.raw)?;
@@ -96,274 +141,284 @@ impl std::fmt::Display for SegmentOrder {
     }
 }
 
-static OPT_DAEMON: OnceLock<bool> = OnceLock::new();
-static OPT_LOG_LEVEL: OnceLock<LogLevel> = OnceLock::new();
-static OPT_NO_SPLASH: OnceLock<bool> = OnceLock::new();
-static OPT_FAKE: OnceLock<bool> = OnceLock::new();
-static OPT_FAKE_TTL: OnceLock<u8> = OnceLock::new();
-static OPT_FAKE_AUTOTTL: OnceLock<bool> = OnceLock::new();
-static OPT_FAKE_BADSUM: OnceLock<bool> = OnceLock::new();
-static OPT_DELAY_MS: OnceLock<u64> = OnceLock::new();
-#[cfg(target_os = "linux")]
-static OPT_QUEUE_NUM: OnceLock<u16> = OnceLock::new();
-#[cfg(target_os = "linux")]
-static OPT_NFT_COMMAND: OnceLock<String> = OnceLock::new();
-static OPT_SEGMENT_ORDER: OnceLock<SegmentOrder> = OnceLock::new();
+/// Defines [`Opt`] and, for each option, its global cell, getter,
+/// [`Opt::set_opt`] entry and startup log line.
+///
+/// The rest of the crate reads an option through its getter, a free
+/// function named after the entry: `copy fake: bool = ...;` exposes
+/// `opt::fake() -> bool`. `main` fills the cells once with
+/// `Opt::from_args()?.set_opt()?`, and the returned [`InitializedOpts`]
+/// logs every option as `OPT_<NAME>: <value>`.
+///
+/// Each entry is `<kind> <name>: <type> = <default>;`:
+/// - `copy`: getter returns the value, or `<default>` until
+///   [`Opt::set_opt`] is called.
+/// - `str`: a `String`; getter returns `&'static str`; `<default>` is
+///   a `&'static str`.
+/// - `ref`: getter returns `&'static <type>` and panics before
+///   [`Opt::set_opt`]; `<default>` is any expression.
+macro_rules! options {
+    ($( $(#[$m:meta])* $kind:ident $name:ident: $ty:ty = $default:expr; )*) => {
+        pub struct Opt {
+            $( $(#[$m])* $name: $ty, )*
+        }
 
-const DEFAULT_DAEMON: bool = false;
-#[cfg(debug_assertions)]
-const DEFAULT_LOG_LEVEL: LogLevel = LogLevel::Debug;
-#[cfg(not(debug_assertions))]
-const DEFAULT_LOG_LEVEL: LogLevel = LogLevel::Warning;
-const DEFAULT_NO_SPLASH: bool = false;
-const DEFAULT_FAKE: bool = false;
-const DEFAULT_FAKE_TTL: u8 = 8;
-const DEFAULT_FAKE_AUTOTTL: bool = false;
-const DEFAULT_FAKE_BADSUM: bool = false;
-const DEFAULT_DELAY_MS: u64 = 0;
-#[cfg(target_os = "linux")]
-const DEFAULT_QUEUE_NUM: u16 = 1;
-#[cfg(target_os = "linux")]
-const DEFAULT_NFT_COMMAND: &str = "nft";
-const DEFAULT_SEGMENT_ORDER: &str = "0,1";
-
-pub struct Opt {
-    daemon: bool,
-    log_level: LogLevel,
-    no_splash: bool,
-    fake: bool,
-    fake_ttl: u8,
-    fake_autottl: bool,
-    fake_badsum: bool,
-    delay_ms: u64,
-    #[cfg(target_os = "linux")]
-    queue_num: u16,
-    #[cfg(target_os = "linux")]
-    nft_command: String,
-    segment_order: SegmentOrder,
-}
-
-impl Opt {
-    pub fn from_args() -> Result<Self> {
-        let mut daemon = DEFAULT_DAEMON;
-        let mut log_level = DEFAULT_LOG_LEVEL;
-        let mut delay_ms = DEFAULT_DELAY_MS;
-        let mut no_splash = DEFAULT_NO_SPLASH;
-        let mut fake = DEFAULT_FAKE;
-        let mut fake_ttl = DEFAULT_FAKE_TTL;
-        let mut fake_autottl = DEFAULT_FAKE_AUTOTTL;
-        let mut fake_badsum = DEFAULT_FAKE_BADSUM;
-        let mut segment_order = SegmentOrder::new(DEFAULT_SEGMENT_ORDER)?;
-
-        #[cfg(target_os = "linux")]
-        let mut queue_num: u16 = DEFAULT_QUEUE_NUM;
-        #[cfg(target_os = "linux")]
-        let mut nft_command = String::from(DEFAULT_NFT_COMMAND);
-
-        let mut args = std::env::args().skip(1); // program name
-
-        let mut warned_loglevel_deprecated = false;
-        let mut warned_daemon_deprecated = false;
-
-        while let Some(arg) = args.next() {
-            let argv = arg.as_str();
-
-            match argv {
-                "-h" | "--help" => {
-                    usage();
-                    platform::paexit(0);
-                }
-                "-d" | "-D" | "--daemon" => {
-                    if argv == "-D" && !warned_daemon_deprecated {
-                        // FIXME(on release): remove this on v1.0.0
-                        warned_daemon_deprecated = true;
-                        eprintln!(
-                            "Note: `{arg}' has been deprecated since v0.6.0 and planned to be removed on v1.0.0. Use `-d' instead."
-                        );
-                    }
-                    no_splash = true;
-                    // if it is unchanged explicitly by argument, set it to info
-                    if log_level == DEFAULT_LOG_LEVEL {
-                        log_level = LogLevel::Info;
-                    }
-                    daemon = true;
-                }
-                "--delay-ms" => {
-                    delay_ms = take_value(&mut args, argv)?;
-                }
-                "--log-level" | "--loglevel" => {
-                    if argv == "--loglevel" && !warned_loglevel_deprecated {
-                        // FIXME(on release): remove this on v1.0.0
-                        warned_loglevel_deprecated = true;
-                        eprintln!(
-                            "Note: `{arg}' has been deprecated since v0.1.1 and planned to be removed on v1.0.0. Use `--log-level' instead."
-                        );
-                    }
-                    log_level = take_value(&mut args, argv)?;
-                }
-                "--no-splash" => {
-                    no_splash = true;
-                }
-
-                "-o" | "--segment-order" => {
-                    let s: String = take_value(&mut args, argv)?;
-                    segment_order = SegmentOrder::new(&s)?;
-                }
-
-                "--fake" => {
-                    fake = true;
-                }
-                "-t" | "--fake-ttl" => {
-                    fake = true;
-                    fake_ttl = take_value(&mut args, argv)?;
-                }
-                "-a" | "--fake-autottl" => {
-                    fake = true;
-                    fake_autottl = true
-                }
-                "--fake-badsum" => {
-                    fake = true;
-                    fake_badsum = true
-                }
-
-                #[cfg(target_os = "linux")]
-                "--queue-num" => {
-                    queue_num = take_value(&mut args, argv)?;
-                }
-
-                #[cfg(target_os = "linux")]
-                "--nft-command" => {
-                    nft_command = take_value(&mut args, argv)?;
-                }
-
-                _ => {
-                    return Err(anyhow!("unknown argument: {}", arg));
+        impl Default for Opt {
+            fn default() -> Self {
+                Self {
+                    $( $(#[$m])* $name: options!(@init $kind $default), )*
                 }
             }
         }
 
-        Ok(Opt {
-            daemon,
-            log_level,
-            no_splash,
-            segment_order,
-            fake,
-            fake_ttl,
-            fake_autottl,
-            fake_badsum,
-            delay_ms,
-            #[cfg(target_os = "linux")]
-            queue_num,
-            #[cfg(target_os = "linux")]
-            nft_command,
-        })
-    }
+        struct Cells {
+            $( $(#[$m])* $name: OnceLock<$ty>, )*
+        }
 
-    pub fn set_opt(self) -> Result<InitializedOpts> {
-        set_opt("OPT_DAEMON", &OPT_DAEMON, self.daemon)?;
-        set_opt("OPT_LOG_LEVEL", &OPT_LOG_LEVEL, self.log_level)?;
-        set_opt("OPT_NO_SPLASH", &OPT_NO_SPLASH, self.no_splash)?;
+        static CELLS: Cells = Cells {
+            $( $(#[$m])* $name: OnceLock::new(), )*
+        };
 
-        set_opt("OPT_SEGMENT_ORDER", &OPT_SEGMENT_ORDER, self.segment_order)?;
+        impl Opt {
+            pub fn set_opt(self) -> Result<InitializedOpts> {
+                $(
+                    $(#[$m])*
+                    CELLS.$name.set(self.$name).map_err(|_| {
+                        anyhow!("OPT_{} already initialized", stringify!($name).to_uppercase())
+                    })?;
+                )*
+                Ok(InitializedOpts)
+            }
+        }
 
-        set_opt("OPT_DELAY_MS", &OPT_DELAY_MS, self.delay_ms)?;
-        set_opt("OPT_FAKE", &OPT_FAKE, self.fake)?;
-        set_opt("OPT_FAKE_TTL", &OPT_FAKE_TTL, self.fake_ttl)?;
-        set_opt("OPT_FAKE_AUTOTTL", &OPT_FAKE_AUTOTTL, self.fake_autottl)?;
-        set_opt("OPT_FAKE_BADSUM", &OPT_FAKE_BADSUM, self.fake_badsum)?;
+        impl InitializedOpts {
+            pub fn log(&self) {
+                $(
+                    $(#[$m])*
+                    info!("OPT_{}: {}", stringify!($name).to_uppercase(), $name());
+                )*
+            }
+        }
 
-        #[cfg(target_os = "linux")]
-        set_opt("OPT_QUEUE_NUM", &OPT_QUEUE_NUM, self.queue_num)?;
-        #[cfg(target_os = "linux")]
-        set_opt("OPT_NFT_COMMAND", &OPT_NFT_COMMAND, self.nft_command)?;
+        /// Whether `value`, as written in dpibreak.1, parses to the
+        /// default of field `name`. `None` if there is no such field.
+        #[cfg(test)]
+        fn is_default(name: &str, value: &str) -> Option<bool> {
+            let default = Opt::default();
+            $(
+                $(#[$m])*
+                if name == stringify!($name) {
+                    return Some(value.parse::<$ty>().is_ok_and(|v| v == default.$name));
+                }
+            )*
+            None
+        }
 
-        Ok(InitializedOpts)
-    }
+        $( options!(@getter $(#[$m])* $kind $name: $ty = $default); )*
+    };
+
+    (@init copy $default:expr) => { $default };
+    (@init str $default:expr) => { String::from($default) };
+    (@init ref $default:expr) => { $default };
+
+    (@getter $(#[$m:meta])* copy $name:ident: $ty:ty = $default:expr) => {
+        $(#[$m])*
+        pub fn $name() -> $ty {
+            CELLS.$name.get().copied().unwrap_or($default)
+        }
+    };
+    (@getter $(#[$m:meta])* str $name:ident: $ty:ty = $default:expr) => {
+        $(#[$m])*
+        pub fn $name() -> &'static str {
+            CELLS.$name.get().map(String::as_str).unwrap_or($default)
+        }
+    };
+    (@getter $(#[$m:meta])* ref $name:ident: $ty:ty = $default:expr) => {
+        $(#[$m])*
+        pub fn $name() -> &'static $ty {
+            CELLS.$name.get().expect(concat!("OPT_", stringify!($name), " not set"))
+        }
+    };
+}
+
+// To add an option, edit three places:
+// 1. An entry here with its default; see `options!` for which kind to
+//    use.
+// 2. A match arm in `Opt::parse` that sets `opt.<name>`; options with a
+//    value read it with `take_value`.
+// 3. A line in `usage`.
+// A platform-specific option needs the same `#[cfg(...)]` on all three.
+// Then document it in dpibreak.1, with `(Default: <value>)` in the
+// description if it takes a value (a test checks it against the
+// default), and read it with `opt::<name>()`.
+options! {
+    copy daemon: bool = false;
+    copy no_splash: bool = false;
+    // dpibreak.1 documents the release default.
+    copy log_level: LogLevel = if cfg!(debug_assertions) {
+        LogLevel::Debug
+    } else {
+        LogLevel::Warning
+    };
+    copy delay_ms: u64 = 0;
+    copy fake: bool = false;
+    copy fake_ttl: u8 = 8;
+    copy fake_autottl: bool = false;
+    copy fake_badsum: bool = false;
+    str fake_sni: String = "www.microsoft.com";
+    #[cfg(target_os = "linux")]
+    copy queue_num: u16 = 1;
+    #[cfg(target_os = "linux")]
+    str nft_command: String = "nft";
+    #[cfg(target_os = "linux")]
+    copy no_rules: bool = false;
+    #[cfg(target_os = "linux")]
+    copy mark: Mark = Mark(0x4000_0000);
+    ref segment_order: SegmentOrder = SegmentOrder::new("0,1").expect("default is valid");
 }
 
 pub struct InitializedOpts;
 
-impl InitializedOpts {
-    pub fn log(&self) {
-        crate::info!("OPT_DAEMON: {}", daemon());
-        crate::info!("OPT_NO_SPLASH: {}", no_splash());
-        crate::info!("OPT_LOG_LEVEL: {}", log_level());
-        crate::info!("OPT_DELAY_MS: {}", delay_ms());
-        crate::info!("OPT_FAKE: {}", fake());
-        crate::info!("OPT_FAKE_TTL: {}", fake_ttl());
-        crate::info!("OPT_FAKE_AUTOTTL: {}", fake_autottl());
-        crate::info!("OPT_FAKE_BADSUM: {}", fake_badsum());
-        #[cfg(target_os = "linux")]
-        crate::info!("OPT_QUEUE_NUM: {}", queue_num());
-        #[cfg(target_os = "linux")]
-        crate::info!("OPT_NFT_COMMAND: {}", nft_command());
-        crate::info!("OPT_SEGMENT_ORDER: {}", segment_order());
+impl Opt {
+    pub fn from_args() -> Result<Self> {
+        Self::parse(lexopt::Parser::from_env())
+    }
+
+    fn parse(mut parser: lexopt::Parser) -> Result<Self> {
+        let mut opt = Opt::default();
+        let default_log_level = opt.log_level;
+
+        let mut warned_loglevel_deprecated = false;
+        let mut warned_daemon_deprecated = false;
+
+        while let Some(arg) = parser.next()? {
+            use lexopt::Arg::{Long, Short};
+
+            // for messages: `-t`, `--fake-ttl`
+            let name = match arg {
+                Short(c) => format!("-{c}"),
+                Long(l) => format!("--{l}"),
+                lexopt::Arg::Value(_) => String::new(),
+            };
+
+            match arg {
+                Short('h') | Long("help") => {
+                    usage();
+                    platform::paexit(0);
+                }
+                Short('d') | Short('D') | Long("daemon") => {
+                    if arg == Short('D') && !warned_daemon_deprecated {
+                        // FIXME(on release): remove this on v1.0.0
+                        warned_daemon_deprecated = true;
+                        eprintln!(
+                            "Note: `{name}' has been deprecated since v0.6.0 and planned to be removed on v1.0.0. Use `-d' instead."
+                        );
+                    }
+                    opt.no_splash = true;
+                    // if it is unchanged explicitly by argument, set it to info
+                    if opt.log_level == default_log_level {
+                        opt.log_level = LogLevel::Info;
+                    }
+                    opt.daemon = true;
+                }
+                Long("delay-ms") => {
+                    opt.delay_ms = take_value(&mut parser, &name)?;
+                }
+                Long("log-level") | Long("loglevel") => {
+                    if arg == Long("loglevel") && !warned_loglevel_deprecated {
+                        // FIXME(on release): remove this on v1.0.0
+                        warned_loglevel_deprecated = true;
+                        eprintln!(
+                            "Note: `{name}' has been deprecated since v0.1.1 and planned to be removed on v1.0.0. Use `--log-level' instead."
+                        );
+                    }
+                    opt.log_level = take_value(&mut parser, &name)?;
+                }
+                Long("no-splash") => {
+                    opt.no_splash = true;
+                }
+
+                Short('o') | Long("segment-order") => {
+                    let s: String = take_value(&mut parser, &name)?;
+                    opt.segment_order = SegmentOrder::new(&s)?;
+                }
+
+                Long("fake") => {
+                    opt.fake = true;
+                }
+                Short('t') | Long("fake-ttl") => {
+                    opt.fake = true;
+                    opt.fake_ttl = take_value(&mut parser, &name)?;
+                }
+                Short('a') | Long("fake-autottl") => {
+                    opt.fake = true;
+                    opt.fake_autottl = true;
+                }
+                Long("fake-badsum") => {
+                    opt.fake = true;
+                    opt.fake_badsum = true;
+                }
+                Long("fake-sni") => {
+                    opt.fake = true;
+                    let s: String = take_value(&mut parser, &name)?;
+                    // RFC 1035 DNS/SNI max length (253 bytes); keeps fake payload below MTU.
+                    if s.is_empty() || s.len() > 253 {
+                        anyhow::bail!(
+                            "argument: {name}: must be 1 to 253 bytes long (got {})",
+                            s.len()
+                        );
+                    }
+                    opt.fake_sni = s;
+                }
+
+                #[cfg(target_os = "linux")]
+                Long("queue-num") => {
+                    opt.queue_num = take_value(&mut parser, &name)?;
+                }
+
+                #[cfg(target_os = "linux")]
+                Long("nft-command") => {
+                    opt.nft_command = take_value(&mut parser, &name)?;
+                }
+
+                #[cfg(target_os = "linux")]
+                Long("no-rules") => {
+                    opt.no_rules = true;
+                }
+
+                #[cfg(target_os = "linux")]
+                Long("mark") => {
+                    opt.mark = take_value(&mut parser, &name)?;
+                }
+
+                _ => {
+                    return Err(arg.unexpected().into());
+                }
+            }
+        }
+
+        Ok(opt)
     }
 }
 
-pub fn daemon() -> bool {
-    *OPT_DAEMON.get().unwrap_or(&DEFAULT_DAEMON)
-}
-
-pub fn no_splash() -> bool {
-    *OPT_NO_SPLASH.get().unwrap_or(&DEFAULT_NO_SPLASH)
-}
-
-pub fn segment_order() -> &'static SegmentOrder {
-    OPT_SEGMENT_ORDER.get().unwrap()
-}
-
-pub fn log_level() -> LogLevel {
-    *OPT_LOG_LEVEL.get().unwrap_or(&DEFAULT_LOG_LEVEL)
-}
-
-pub fn fake() -> bool {
-    *OPT_FAKE.get().unwrap_or(&DEFAULT_FAKE)
-}
-
-pub fn fake_ttl() -> u8 {
-    *OPT_FAKE_TTL.get().unwrap_or(&DEFAULT_FAKE_TTL)
-}
-
-pub fn fake_autottl() -> bool {
-    *OPT_FAKE_AUTOTTL.get().unwrap_or(&DEFAULT_FAKE_AUTOTTL)
-}
-
-pub fn fake_badsum() -> bool {
-    *OPT_FAKE_BADSUM.get().unwrap_or(&DEFAULT_FAKE_BADSUM)
-}
-
-pub fn delay_ms() -> u64 {
-    *OPT_DELAY_MS.get().unwrap_or(&DEFAULT_DELAY_MS)
-}
-
-#[cfg(target_os = "linux")]
-pub fn queue_num() -> u16 {
-    *OPT_QUEUE_NUM.get().unwrap_or(&DEFAULT_QUEUE_NUM)
-}
-
-#[cfg(target_os = "linux")]
-pub fn nft_command() -> &'static str {
-    OPT_NFT_COMMAND
-        .get()
-        .map(String::as_str)
-        .unwrap_or(DEFAULT_NFT_COMMAND)
-}
-
-fn take_value<T, I>(args: &mut I, arg_name: &str) -> Result<T>
+/// Take the value of option `name`, given as `--name value`,
+/// `--name=value` or `-nvalue`.
+fn take_value<T>(parser: &mut lexopt::Parser, name: &str) -> Result<T>
 where
     T: std::str::FromStr,
     T::Err: std::error::Error + Send + Sync + 'static,
-    I: Iterator<Item = String>,
 {
-    let raw = args
-        .next()
-        .ok_or_else(|| anyhow!("argument: missing value after {}", arg_name))?;
+    let raw = parser
+        .value()?
+        .into_string()
+        .map_err(|v| anyhow!("argument: {name}: invalid value {v:?}"))?;
     raw.parse::<T>()
-        .with_context(|| format!("argument: {}: invalid value '{}'", arg_name, raw))
+        .with_context(|| format!("argument: {name}: invalid value '{raw}'"))
 }
 
 fn usage() {
+    let d = Opt::default();
+
     println!("Usage: dpibreak [OPTIONS]");
     println!();
     println!("Options:");
@@ -372,20 +427,36 @@ fn usage() {
         "  -d, --daemon                            Run as daemon. kill `pidof dpibreak` to stop"
     );
     println!(
-        "  --delay-ms    <u64>                     Delay milliseconds between each segment packets (default: {DEFAULT_DELAY_MS})"
+        "  --delay-ms    <u64>                     Delay milliseconds between each segment packets (default: {})",
+        d.delay_ms
     );
     #[cfg(target_os = "linux")]
     println!(
-        "  --queue-num   <u16>                     Netfilter queue number to bind (default: {DEFAULT_QUEUE_NUM})"
+        "  --queue-num   <u16>                     Netfilter queue number to bind (default: {})",
+        d.queue_num
     );
     #[cfg(target_os = "linux")]
-    println!("  --nft-command <string>                    (default: {DEFAULT_NFT_COMMAND})");
-    println!("  --log-level <debug|info|warning|error>    (default: {DEFAULT_LOG_LEVEL})");
+    println!(
+        "  --nft-command <string>                    (default: {})",
+        d.nft_command
+    );
+    #[cfg(target_os = "linux")]
+    println!("  --no-rules                              Do not install nftables/iptables rules");
+    #[cfg(target_os = "linux")]
+    println!(
+        "  --mark        <u32>                     Firewall mark bits set on injected packets (default: {})",
+        d.mark
+    );
+    println!(
+        "  --log-level <debug|info|warning|error>    (default: {})",
+        d.log_level
+    );
     println!("  --no-splash                             Do not print splash messages on startup");
     println!();
     println!("  --fake                                  Enable fake clienthello injection");
     println!(
-        "  -t, --fake-ttl    <u8>                  Override ttl of fake clienthello (default: {DEFAULT_FAKE_TTL})"
+        "  -t, --fake-ttl    <u8>                  Override ttl of fake clienthello (default: {})",
+        d.fake_ttl
     );
     println!(
         "  -a, --fake-autottl                      Infer ttl of fake clienthello automatically and override it"
@@ -394,17 +465,134 @@ fn usage() {
         "  --fake-badsum                           Modifies the TCP checksum of the fake packet to an invalid value"
     );
     println!(
+        "  --fake-sni <domain>                     Override SNI of fake clienthello (default: {})",
+        d.fake_sni
+    );
+    println!(
         "  -o, --segment-order <u32,u32,...>       Byte offsets defining segment boundaries and transmission order."
     );
     println!(
-        "                                          Must include 0 (default: {DEFAULT_SEGMENT_ORDER})"
+        "                                          Must include 0 (default: {})",
+        d.segment_order.raw
     );
     println!();
     println!("See dpibreak(1) for more information.");
 }
 
-fn set_opt<T: std::fmt::Display>(name: &str, cell: &OnceLock<T>, value: T) -> Result<()> {
-    cell.set(value)
-        .map_err(|_| anyhow!("{name} already initialized"))?;
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Opt> {
+        Opt::parse(lexopt::Parser::from_args(args))
+    }
+
+    #[test]
+    fn value_forms() {
+        for args in [
+            &["--fake-ttl", "3"][..],
+            &["--fake-ttl=3"],
+            &["-t", "3"],
+            &["-t3"],
+        ] {
+            let opt = parse(args).unwrap();
+            assert_eq!(opt.fake_ttl, 3, "{args:?}");
+            assert!(opt.fake, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn combined_short_flags() {
+        let opt = parse(&["-ad"]).unwrap();
+        assert!(opt.fake_autottl);
+        assert!(opt.daemon);
+    }
+
+    #[test]
+    fn rejects() {
+        let too_long = "a".repeat(254);
+
+        for args in [
+            &["--bogus"][..],
+            &["positional"],
+            &["--fake=1"],
+            &["--fake-ttl"],
+            &["--fake-ttl=x"],
+            &["--fake-ttl=256"],
+            &["--fake-sni"],
+            &["--fake-sni="],
+            &["--fake-sni", too_long.as_str()],
+            #[cfg(target_os = "linux")]
+            &["--mark=0"],
+            #[cfg(target_os = "linux")]
+            &["--mark=0x"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
+
+    const MANUAL: &str = include_str!("../dpibreak.1");
+
+    /// `fake-ttl` from an option tag such as
+    /// `.BR \-t ", " \-\-fake\-ttl " \fI<u8>\fR"`.
+    fn long_option(tag: &str) -> Option<String> {
+        let tag = tag.replace("\\-", "-");
+        let (_, rest) = tag.split_once("--")?;
+        Some(
+            rest.chars()
+                .take_while(|&c| c.is_ascii_alphanumeric() || c == '-')
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn manual_defaults() {
+        let mut option = None;
+        let mut after_tp = false;
+        let mut checked = 0;
+
+        for line in MANUAL.lines() {
+            if after_tp {
+                option = long_option(line);
+            }
+            after_tp = line == ".TP";
+            if line.starts_with(".SH") {
+                option = None;
+            }
+
+            let Some((_, rest)) = line.split_once("(Default: ") else {
+                continue;
+            };
+            let (value, _) = rest.split_once(')').expect("unclosed (Default:");
+            let name = option.as_deref().expect("(Default: outside an option");
+
+            let field = name.replace('-', "_");
+            let ok = if field == "log_level" {
+                // documented for release builds
+                value.parse().ok() == Some(LogLevel::Warning)
+            } else {
+                match is_default(&field, value) {
+                    Some(ok) => ok,
+                    // the manual also documents Linux-only options
+                    None if !cfg!(target_os = "linux") => true,
+                    None => panic!("dpibreak.1: --{name}: no such option"),
+                }
+            };
+            assert!(ok, "dpibreak.1: --{name}: wrong default '{value}'");
+            checked += 1;
+        }
+
+        assert!(checked > 0, "no (Default: ...) found in dpibreak.1");
+    }
+
+    #[test]
+    fn manual_version() {
+        let mut v = env!("CARGO_PKG_VERSION").split('.');
+        let want = format!("\"DPIBreak v{}.{}\"", v.next().unwrap(), v.next().unwrap());
+        let th = MANUAL.lines().find(|l| l.starts_with(".TH ")).unwrap();
+        assert!(
+            th.contains(&want),
+            "dpibreak.1: .TH should contain {want}: {th}"
+        );
+    }
 }

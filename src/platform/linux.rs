@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2025-2026 Dilluti0n <hskimse1@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::fs::OpenOptions;
+use log::{error, info, warn};
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::{
     os::fd::{AsRawFd, OwnedFd},
-    sync::{LazyLock, atomic},
+    path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
 use anyhow::{Context, Result};
@@ -15,30 +17,54 @@ mod rules;
 mod rxring;
 #[macro_use]
 mod libc_s;
+mod daemon;
 
 use crate::opt;
 use crate::pkt;
 
-const INJECT_MARK: u32 = 0xD001;
-const PID_FILE: &str = "/run/dpibreak.pid"; // TODO: unmagic this
 const PKG_NAME: &str = env!("CARGO_PKG_NAME");
 
-fn lock_pid_file() -> Result<()> {
+fn path_from_env(name: &str, default: &str) -> PathBuf {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from(default), PathBuf::from)
+}
+
+static PID_FILE: LazyLock<PathBuf> =
+    LazyLock::new(|| path_from_env("DPIBREAK_PID_FILE", "/run/dpibreak.pid"));
+static LOG_FILE: LazyLock<PathBuf> =
+    LazyLock::new(|| path_from_env("DPIBREAK_LOG_FILE", "/var/log/dpibreak.log"));
+
+/// Returns `None` if the pid file is /dev/null, which skips the lock.
+fn lock_pid_file() -> Result<Option<File>> {
     use libc_s::flock;
+
+    if PID_FILE.as_path() == Path::new("/dev/null") {
+        return Ok(None);
+    }
 
     let pid_file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(PID_FILE)?;
+        .open(&*PID_FILE)?;
 
     if flock(pid_file.as_raw_fd(), libc::LOCK_NB | libc::LOCK_EX).is_err() {
-        let existing_pid = std::fs::read_to_string(PID_FILE)?;
+        let existing_pid = std::fs::read_to_string(&*PID_FILE)?;
         anyhow::bail!(
-            "Fail to lock {PID_FILE}: {PKG_NAME} already running with PID {}",
+            "Fail to lock {}: {PKG_NAME} already running with PID {}",
+            PID_FILE.display(),
             existing_pid.trim()
         );
     }
+
+    Ok(Some(pid_file))
+}
+
+fn write_pid_file(pid_file: Option<File>) -> Result<()> {
+    let Some(pid_file) = pid_file else {
+        return Ok(());
+    };
 
     pid_file.set_len(0)?;
     writeln!(&pid_file, "{}", std::process::id())?;
@@ -49,9 +75,40 @@ fn lock_pid_file() -> Result<()> {
     Ok(())
 }
 
+fn open_log_file() -> Result<File> {
+    if let Some(dir) = LOG_FILE.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let log_file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&*LOG_FILE)?;
+
+    // Truncate only after the pid file is locked, so that a second
+    // instance does not wipe the log of the running one.
+    if log_file.metadata()?.is_file() {
+        log_file.set_len(0)?;
+    }
+
+    Ok(log_file)
+}
+
+fn daemonize(pid_file: Option<File>) -> Result<()> {
+    let log_file = open_log_file().with_context(|| LOG_FILE.display().to_string())?;
+    let daemon = daemon::daemonize()?;
+
+    write_pid_file(pid_file)?;
+    daemon.ready(&log_file)?;
+
+    info!("start as daemon: pid {}", std::process::id());
+
+    Ok(())
+}
+
 fn exit_if_not_root() {
     if libc_s::geteuid() != 0 {
-        crate::error!("{PKG_NAME} must be run as root. Try sudo.");
+        error!("{PKG_NAME} must be run as root. Try sudo.");
         std::process::exit(3);
     }
 }
@@ -59,10 +116,11 @@ fn exit_if_not_root() {
 /// Bootstraps that don't require cleanup after load global opts
 pub fn bootstrap() -> Result<()> {
     exit_if_not_root();
-    if !opt::daemon() {
-        lock_pid_file()?;
+    let pid_file = lock_pid_file()?;
+    if opt::daemon() {
+        daemonize(pid_file).context("fail to start as daemon")?;
     } else {
-        daemonize();
+        write_pid_file(pid_file)?;
     }
 
     Ok(())
@@ -72,7 +130,6 @@ static RAW4: LazyLock<Socket> = LazyLock::new(|| {
     let sock = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::TCP)).expect("create raw4");
 
     sock.set_header_included_v4(true).expect("IP_HDRINCL");
-    sock.set_mark(INJECT_MARK).expect("SO_MARK");
 
     sock
 });
@@ -81,28 +138,33 @@ static RAW6: LazyLock<Socket> = LazyLock::new(|| {
     let sock = Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::TCP)).expect("create raw6");
 
     if let Err(e) = sock.set_header_included_v6(true) {
-        crate::warn!(
+        warn!(
             "Failed to set IPV6_HDRINCL. Maybe old kernel version? IPv6 header manipulation disabled."
         );
-        crate::warn!("Cause: {e}");
+        warn!("Cause: {e}");
     }
-    sock.set_mark(INJECT_MARK).expect("SO_MARK");
 
     sock
 });
 
-pub fn send_to_raw(pkt: &[u8], dst: std::net::IpAddr) -> Result<()> {
+/// `mark` is the firewall mark of the packet being replaced. Keep it,
+/// as policy routing (e.g. the network ID on Android) may depend on it.
+pub fn send_to_raw(pkt: &[u8], dst: std::net::IpAddr, mark: u32) -> Result<()> {
     use std::net::*;
+
+    let mark = mark | opt::mark().0;
 
     match dst {
         IpAddr::V4(dst) => {
             let addr = SocketAddr::from((dst, 0u16));
 
+            RAW4.set_mark(mark)?;
             RAW4.send_to(pkt, &addr.into())?;
         }
         IpAddr::V6(dst) => {
             let addr = SocketAddr::from((dst, 0u16));
 
+            RAW6.set_mark(mark)?;
             RAW6.send_to(pkt, &addr.into())?;
         }
     }
@@ -116,7 +178,7 @@ fn open_nfqueue() -> Result<nfq::Queue> {
 
     let mut q = nfq::Queue::open()?;
     q.bind(opt::queue_num())?;
-    crate::info!("nfqueue: bound to queue number {}", opt::queue_num());
+    info!("nfqueue: bound to queue number {}", opt::queue_num());
 
     // to check inturrupts
     let fd = q.as_raw_fd();
@@ -133,29 +195,36 @@ fn open_rxring() -> Result<rxring::RxRing> {
 
     /// cBPF filter for TCP and sport=443 and SYN,ACK packets
     ///
-    /// Produced by
-    /// tcpdump -dd '(ip and tcp src port 443 and tcp[tcpflags] & (tcp-syn|tcp-ack)
-    /// == (tcp-syn|tcp-ack)) or (ip6 and tcp src port 443 and ip6[53] & 0x12 == 0x12)'
+    /// The socket is SOCK_DGRAM, so packets start at the IP header on
+    /// every link type. Produced by compiling the following for DLT_RAW
+    /// (e.g. with pcap_open_dead(3PCAP)), not for Ethernet as
+    /// `tcpdump -dd` does by default:
+    /// '(ip and tcp src port 443 and tcp[tcpflags] & (tcp-syn|tcp-ack)
+    /// == (tcp-syn|tcp-ack)) or (ip6 and tcp src port 443 and ip6[53] &
+    /// 0x12 == 0x12)'
     #[rustfmt::skip]
     const SYNACK_443_CBPF: &[sock_filter] = &[
-        sock_filter { code: 0x28, jt: 0,  jf: 0,  k: 0x0000000c },
-        sock_filter { code: 0x15, jt: 0,  jf: 10, k: 0x00000800 },
-        sock_filter { code: 0x30, jt: 0,  jf: 0,  k: 0x00000017 },
-        sock_filter { code: 0x15, jt: 0,  jf: 17, k: 0x00000006 },
-        sock_filter { code: 0x28, jt: 0,  jf: 0,  k: 0x00000014 },
-        sock_filter { code: 0x45, jt: 15, jf: 0,  k: 0x00001fff },
-        sock_filter { code: 0xb1, jt: 0,  jf: 0,  k: 0x0000000e },
-        sock_filter { code: 0x48, jt: 0,  jf: 0,  k: 0x0000000e },
-        sock_filter { code: 0x15, jt: 0,  jf: 12, k: 0x000001bb },
-        sock_filter { code: 0x50, jt: 0,  jf: 0,  k: 0x0000001b },
+        sock_filter { code: 0x30, jt: 0,  jf: 0,  k: 0x00000000 },
+        sock_filter { code: 0x54, jt: 0,  jf: 0,  k: 0x000000f0 },
+        sock_filter { code: 0x15, jt: 0,  jf: 10, k: 0x00000040 },
+        sock_filter { code: 0x30, jt: 0,  jf: 0,  k: 0x00000009 },
+        sock_filter { code: 0x15, jt: 0,  jf: 19, k: 0x00000006 },
+        sock_filter { code: 0x28, jt: 0,  jf: 0,  k: 0x00000006 },
+        sock_filter { code: 0x45, jt: 17, jf: 0,  k: 0x00001fff },
+        sock_filter { code: 0xb1, jt: 0,  jf: 0,  k: 0x00000000 },
+        sock_filter { code: 0x48, jt: 0,  jf: 0,  k: 0x00000000 },
+        sock_filter { code: 0x15, jt: 0,  jf: 14, k: 0x000001bb },
+        sock_filter { code: 0x50, jt: 0,  jf: 0,  k: 0x0000000d },
         sock_filter { code: 0x54, jt: 0,  jf: 0,  k: 0x00000012 },
-        sock_filter { code: 0x15, jt: 8,  jf: 9,  k: 0x00000012 },
-        sock_filter { code: 0x15, jt: 0,  jf: 8,  k: 0x000086dd },
-        sock_filter { code: 0x30, jt: 0,  jf: 0,  k: 0x00000014 },
+        sock_filter { code: 0x15, jt: 10, jf: 11, k: 0x00000012 },
+        sock_filter { code: 0x30, jt: 0,  jf: 0,  k: 0x00000000 },
+        sock_filter { code: 0x54, jt: 0,  jf: 0,  k: 0x000000f0 },
+        sock_filter { code: 0x15, jt: 0,  jf: 8,  k: 0x00000060 },
+        sock_filter { code: 0x30, jt: 0,  jf: 0,  k: 0x00000006 },
         sock_filter { code: 0x15, jt: 0,  jf: 6,  k: 0x00000006 },
-        sock_filter { code: 0x28, jt: 0,  jf: 0,  k: 0x00000036 },
+        sock_filter { code: 0x28, jt: 0,  jf: 0,  k: 0x00000028 },
         sock_filter { code: 0x15, jt: 0,  jf: 4,  k: 0x000001bb },
-        sock_filter { code: 0x30, jt: 0,  jf: 0,  k: 0x00000043 },
+        sock_filter { code: 0x30, jt: 0,  jf: 0,  k: 0x00000035 },
         sock_filter { code: 0x54, jt: 0,  jf: 0,  k: 0x00000012 },
         sock_filter { code: 0x15, jt: 0,  jf: 1,  k: 0x00000012 },
         sock_filter { code: 0x6,  jt: 0,  jf: 0,  k: 0x00040000 },
@@ -164,13 +233,19 @@ fn open_rxring() -> Result<rxring::RxRing> {
     const BLOCK_SIZE: u32 = 4096 * 4; // 16 KB
     const BLOCK_NR: u32 = 4;
 
-    /// tpacket_hdr (~66) + eth(14) + ipv6(40) + tcp with options(60) = ~180
+    /// tpacket_hdr and sockaddr_ll (~80) + ipv6(40) + tcp with options(60) = ~180
     const FRAME_SIZE: u32 = 256;
 
-    let rx = rxring::RxRing::new(SYNACK_443_CBPF, BLOCK_SIZE, BLOCK_NR, FRAME_SIZE)?;
+    let rx = rxring::RxRing::new(
+        libc::SOCK_DGRAM,
+        SYNACK_443_CBPF,
+        BLOCK_SIZE,
+        BLOCK_NR,
+        FRAME_SIZE,
+    )?;
     setsockopt(rx.as_raw_fd(), SockOpt::PACKET_IGNORE_OUTGOING(true))?;
     rx.bind((libc::ETH_P_ALL as u16).to_be(), 0)?;
-    crate::info!("rxring: initialized");
+    info!("rxring: initialized");
 
     Ok(rx)
 }
@@ -198,12 +273,23 @@ pub fn run() -> Result<()> {
     use super::PACKET_SIZE_CAP;
     use crate::handle_packet;
 
-    // In case the previous execution was not cleaned properly
-    _ = rules::nft_cleanup();
-    _ = rules::ipt6_cleanup(false);
-    _ = rules::ipt6_cleanup(true);
+    let _rule = if opt::no_rules() {
+        // The user routes ClientHello to the queue; it is then
+        // checked in userspace (IS_U32_SUPPORTED stays false).
+        info!(
+            "rules: skipped (--no-rules); queue num {}, inject mark {}",
+            opt::queue_num(),
+            opt::mark()
+        );
+        None
+    } else {
+        // In case the previous execution was not cleaned properly
+        _ = rules::nft_cleanup();
+        _ = rules::ipt6_cleanup(false);
+        _ = rules::ipt6_cleanup(true);
 
-    let _rule = rules::install()?;
+        Some(rules::install()?)
+    };
 
     let sfd = open_signalfd()?;
     let mut q = open_nfqueue()?;
@@ -249,7 +335,7 @@ pub fn run() -> Result<()> {
             while let Some(pkt) = rx.current_packet() {
                 match pkt.net() {
                     Ok(p) => pkt::put_hop(p),
-                    Err(e) => crate::warn!("Failed to recv from rxring: {e}"),
+                    Err(e) => warn!("Failed to recv from rxring: {e}"),
                 };
             }
         }
@@ -258,6 +344,7 @@ pub fn run() -> Result<()> {
             while let Ok(mut msg) = q.recv() {
                 let verdict = handle_packet!(
                     &msg.get_payload(),
+                    msg.get_nfmark(),
                     &mut buf,
                     handled => nfq::Verdict::Drop,
                     rejected => nfq::Verdict::Accept,
@@ -272,45 +359,6 @@ pub fn run() -> Result<()> {
     q.unbind(opt::queue_num())?;
 
     Ok(())
-}
-
-// TODO: detach daemonize crate and lock pid file with lock_pid_file
-fn daemonize_1() -> Result<()> {
-    use daemonize::Daemonize;
-    use std::fs;
-
-    const DAEMON_PREFIX: &str = "/var/log";
-
-    fs::create_dir_all(DAEMON_PREFIX).context("daemonize")?;
-    let log_file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .open(format!("{DAEMON_PREFIX}/{PKG_NAME}.log"))?;
-
-    let daemonize = Daemonize::new()
-        .pid_file(PID_FILE)
-        .chown_pid_file(true)
-        .working_directory(DAEMON_PREFIX)
-        .stdout(log_file.try_clone()?);
-
-    daemonize.start()?;
-    log_file.set_len(0)?;
-
-    crate::info!("start as daemon: pid {}", std::process::id());
-
-    Ok(())
-}
-
-fn daemonize() {
-    const EXIT_DAEMON_FAIL: i32 = 2;
-
-    match daemonize_1() {
-        Ok(_) => {}
-        Err(e) => {
-            crate::error!("fail to start as daemon: {e}");
-            std::process::exit(EXIT_DAEMON_FAIL);
-        }
-    }
 }
 
 pub fn local_time() -> (i32, u8, u8, u8, u8, u8) {
@@ -329,8 +377,4 @@ pub fn local_time() -> (i32, u8, u8, u8, u8, u8) {
             tm.tm_sec as u8,
         )
     }
-}
-
-pub fn is_kernel_filtered_clienthello() -> bool {
-    rules::IS_U32_SUPPORTED.load(atomic::Ordering::Relaxed)
 }

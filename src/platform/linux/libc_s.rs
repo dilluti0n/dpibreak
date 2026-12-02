@@ -16,6 +16,10 @@ macro_rules! syscall {
     };
 }
 
+pub fn _exit(status: c_int) -> ! {
+    unsafe { libc::_exit(status) }
+}
+
 pub fn bind<T>(sockfd: RawFd, addr: &T) -> Result<(), Error> {
     syscall!(unsafe {
         libc::bind(
@@ -25,6 +29,10 @@ pub fn bind<T>(sockfd: RawFd, addr: &T) -> Result<(), Error> {
         )
     })
     .map(drop)
+}
+
+pub fn dup2(oldfd: RawFd, newfd: RawFd) -> Result<(), Error> {
+    syscall!(unsafe { libc::dup2(oldfd, newfd) }).map(drop)
 }
 
 #[allow(non_camel_case_types)]
@@ -46,12 +54,20 @@ pub fn flock(fd: RawFd, op: c_int) -> Result<(), Error> {
     syscall!(unsafe { libc::flock(fd, op) }).map(drop)
 }
 
+pub fn fork() -> Result<libc::pid_t, Error> {
+    syscall!(unsafe { libc::fork() })
+}
+
 pub fn geteuid() -> libc::uid_t {
     unsafe { libc::geteuid() }
 }
 
 pub fn poll(fds: &mut [libc::pollfd], timeout: c_int) -> Result<(), Error> {
     syscall!(unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) }).map(drop)
+}
+
+pub fn setsid() -> Result<libc::pid_t, Error> {
+    syscall!(unsafe { libc::setsid() })
 }
 
 unsafe fn setsockopt_1<T>(sockfd: RawFd, level: c_int, optname: c_int, optval: &T) -> c_int {
@@ -100,6 +116,17 @@ pub fn socket(domain: c_int, so_type: c_int, protocol: c_int) -> Result<OwnedFd,
         let raw = syscall!(libc::socket(domain, so_type, protocol))?;
         Ok(OwnedFd::from_raw_fd(raw))
     }
+}
+
+pub fn umask(mask: libc::mode_t) -> libc::mode_t {
+    unsafe { libc::umask(mask) }
+}
+
+/// Returns the wait status of the child.
+pub fn waitpid(pid: libc::pid_t, options: c_int) -> Result<c_int, Error> {
+    let mut status = 0;
+    syscall!(unsafe { libc::waitpid(pid, &mut status, options) })?;
+    Ok(status)
 }
 
 pub unsafe fn mmap(

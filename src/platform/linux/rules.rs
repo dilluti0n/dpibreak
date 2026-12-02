@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use anyhow::{Context, Result, anyhow};
+use log::{info, warn};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::atomic;
@@ -10,7 +11,6 @@ mod iptables;
 
 use iptables::{IPTables, cleanup_xt_u32};
 
-use super::INJECT_MARK;
 use crate::opt;
 
 const DPIBREAK_CHAIN: &str = "DPIBREAK";
@@ -63,7 +63,7 @@ fn exec_process(args: &[&str], input: Option<&str>) -> Result<()> {
 
 /// Apply nft rules with `nft_command() -f -`.
 fn nft(rule: &str) -> Result<()> {
-    crate::info!("nft: {rule}");
+    info!("nft: {rule}");
     exec_process(&[opt::nft_command(), "-f", "-"], Some(rule))
 }
 
@@ -75,10 +75,10 @@ pub struct InstalledRules {
 
 fn install_ipt6(is_ipv6: bool) -> Option<IPTables> {
     let ipt = IPTables::new(is_ipv6)
-        .map_err(|e| crate::warn!("iptables: {e}"))
+        .map_err(|e| warn!("iptables: {e}"))
         .ok()?;
     if let Err(e) = ipt.install() {
-        crate::warn!("iptables: {e}");
+        warn!("iptables: {e}");
         _ = ipt.cleanup(); // partial rules
         return None;
     }
@@ -92,8 +92,8 @@ pub fn install() -> Result<InstalledRules> {
 
     if let Err(e) = install_nft_rules() {
         is_nft_not_supported = true;
-        crate::warn!("nftables: {}", e.to_string());
-        crate::warn!("fallback to iptables");
+        warn!("nftables: {e}");
+        warn!("fallback to iptables");
 
         ipt = install_ipt6(false);
         ip6 = install_ipt6(true);
@@ -115,20 +115,20 @@ impl Drop for InstalledRules {
         if self.is_nft_not_supported {
             if let Some(ipt) = &self.ipt {
                 ipt.cleanup()
-                    .map_err(|e| crate::warn!("fail to cleanup iptables rules: {e}"))
+                    .map_err(|e| warn!("fail to cleanup iptables rules: {e}"))
                     .ok();
             }
             if let Some(ipt) = &self.ip6 {
                 ipt.cleanup()
-                    .map_err(|e| crate::warn!("fail to cleanup ip6tables rules: {e}"))
+                    .map_err(|e| warn!("fail to cleanup ip6tables rules: {e}"))
                     .ok();
             }
             cleanup_xt_u32()
-                .map_err(|e| crate::warn!("fail to cleanup xt_u32: {e}"))
+                .map_err(|e| warn!("fail to cleanup xt_u32: {e}"))
                 .ok();
         } else {
             nft_cleanup()
-                .map_err(|e| crate::warn!("fail to cleanup nftables rules: {e}"))
+                .map_err(|e| warn!("fail to cleanup nftables rules: {e}"))
                 .ok();
         }
     }
@@ -148,13 +148,24 @@ pub fn nft_cleanup() -> Result<()> {
 
 fn install_nft_rules() -> Result<()> {
     let queue_num = opt::queue_num();
+    let mark = opt::mark();
     let rule = format!(
         r#"add table inet {DPIBREAK_TABLE}
 add chain inet {DPIBREAK_TABLE} OUTPUT {{ type filter hook output priority 0; policy accept; }}
-add rule inet {DPIBREAK_TABLE} OUTPUT meta mark {INJECT_MARK} return
+add rule inet {DPIBREAK_TABLE} OUTPUT meta mark & {mark} == {mark} return
 add rule inet {DPIBREAK_TABLE} OUTPUT tcp dport 443 @ih,0,8 0x16 @ih,40,8 0x01 queue num {queue_num} bypass"#
     );
     nft(&rule)?;
+
+    // Non-fatal: failing here would fall back to iptables with the
+    // nft table left behind.
+    let rule = format!(
+        r#"add chain inet {DPIBREAK_TABLE} FORWARD {{ type filter hook forward priority 0; policy accept; }}
+add rule inet {DPIBREAK_TABLE} FORWARD tcp dport 443 @ih,0,8 0x16 @ih,40,8 0x01 queue num {queue_num} bypass"#
+    );
+    if let Err(e) = nft(&rule) {
+        warn!("nftables: forward chain: {e}; forwarded traffic will not be handled");
+    }
 
     // clienthello filtered by nft
     IS_U32_SUPPORTED.store(true, atomic::Ordering::Relaxed);
@@ -166,7 +177,8 @@ impl IPTables {
     fn install(&self) -> Result<()> {
         let q_num = crate::opt::queue_num().to_string();
         // prevent inf loop
-        let mark = format!("{:#x}", INJECT_MARK);
+        let mark = crate::opt::mark();
+        let mark = format!("{mark}/{mark}");
 
         let mut rule = vec![
             "-p",
@@ -181,10 +193,16 @@ impl IPTables {
         ];
 
         if iptables::is_u32_supported(self) {
+            // Payload byte 0 is 0x16 (handshake) and byte 5 is 0x01
+            // (ClientHello); `2&0xFF` is the last byte of the word at 2.
             const U32: &str = "0>>22&0x3C @ 12>>26&0x3C @ 0>>24&0xFF=0x16 && \
-                           0>>22&0x3C @ 12>>26&0x3C @ 2>>24&0xFF=0x01";
+                           0>>22&0x3C @ 12>>26&0x3C @ 2&0xFF=0x01";
+            // The IPv6 header has a fixed length of 40 bytes.
+            const U32_V6: &str = "52>>26&0x3C @ 40>>24&0xFF=0x16 && \
+                              52>>26&0x3C @ 42&0xFF=0x01";
 
-            rule.extend_from_slice(&["-m", "u32", "--u32", U32]);
+            let u32 = if self.is_ipv6() { U32_V6 } else { U32 };
+            rule.extend_from_slice(&["-m", "u32", "--u32", u32]);
         }
 
         self.new_chain("mangle", DPIBREAK_CHAIN)?;
@@ -197,14 +215,14 @@ impl IPTables {
         )?;
 
         self.append("mangle", DPIBREAK_CHAIN, &rule)?;
-        crate::info!(
+        info!(
             "{}: new chain {} on table mangle",
             self.cmd(),
             DPIBREAK_CHAIN
         );
 
         self.insert("mangle", "POSTROUTING", &["-j", DPIBREAK_CHAIN], 1)?;
-        crate::info!(
+        info!(
             "{}: add jump to {} chain on POSTROUTING",
             self.cmd(),
             DPIBREAK_CHAIN
@@ -218,7 +236,7 @@ impl IPTables {
             .delete("mangle", "POSTROUTING", &["-j", DPIBREAK_CHAIN])
             .is_ok()
         {
-            crate::info!(
+            info!(
                 "{}: delete jump to {} from mangle/POSTROUTING",
                 self.cmd(),
                 DPIBREAK_CHAIN
@@ -226,11 +244,11 @@ impl IPTables {
         }
 
         if self.flush_chain("mangle", DPIBREAK_CHAIN).is_ok() {
-            crate::info!("{}: flush chain {}", self.cmd(), DPIBREAK_CHAIN);
+            info!("{}: flush chain {}", self.cmd(), DPIBREAK_CHAIN);
         }
 
         if self.delete_chain("mangle", DPIBREAK_CHAIN).is_ok() {
-            crate::info!("{}: delete chain {}", self.cmd(), DPIBREAK_CHAIN);
+            info!("{}: delete chain {}", self.cmd(), DPIBREAK_CHAIN);
         }
 
         Ok(())

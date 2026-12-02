@@ -27,7 +27,7 @@ Linux.  `dpibreak -h` for options.
 
 - Other install methods: <https://dilluti0n.com/dpibreak>
 - Latest release: <https://github.com/dilluti0n/dpibreak/releases/latest>
-- Build from source: [HACKING.md](./HACKING.md)
+- Building and contributing: [HACKING.md](./HACKING.md)
 - Git repository: <https://git.dilluti0n.com/dpibreak.git>
 - Issue tracker: <https://github.com/dilluti0n/dpibreak/issues>
 - Why DPIBreak?: <https://dilluti0n.com/dpibreak/why.html>
@@ -65,8 +65,9 @@ examples that help illustrate the rules.
 
 ### Fake
 
-Enable fake ClientHello packet (with SNI `www.microsoft.com`)
-injection to fool stateful DPI equipment.
+Enable fake ClientHello packet (with SNI `www.microsoft.com` by default,
+customizable via `--fake-sni`) injection to fool stateful DPI
+equipment.
 
 For typical usage, use `-a, --fake-autottl`.
 
@@ -90,11 +91,6 @@ Try `-o 0,5`.
 ### `-a, --fake-autottl` make things worse ([#20](https://github.com/dilluti0n/dpibreak/issues/20))
 
 Try `--fake-ttl 6`, if that fails, see the workaround on issue.
-
-### Traffic forwarded through a WireGuard/VPN server is not handled ([#31](https://github.com/dilluti0n/dpibreak/issues/31))
-
-Run DPIBreak with the script in
-[#31](https://github.com/dilluti0n/dpibreak/issues/31).
 
 ## Built upon
 

@@ -19,37 +19,47 @@ PREFIX ?= /usr/local
 MANPREFIX ?= $(PREFIX)/share/man
 
 BUILD_TARGET ?= x86_64-unknown-linux-musl
+# llvm-strip of the toolchain's llvm-tools component. It handles every
+# BUILD_TARGET, and is the same whatever the build host is.
+STRIP ?= $(RUST_SYSROOT)/lib/rustlib/$(RUST_HOST)/bin/llvm-strip
 
 PROJECT = DPIBreak
 PROG = dpibreak
 MAN = dpibreak.1
-TARGET = target/$(BUILD_TARGET)/release/$(PROG)
 
-.PHONY: install uninstall
+.PHONY: install uninstall build tarball
 
-$(PROG):
-	cp "$(TARGET)" "$@"
-	strip --strip-unneeded "$@"
-
-install: $(PROG) $(MAN)
-	@echo "Installing DPIBreak..."
-	install -d "$(DESTDIR)$(PREFIX)/bin"
-	install -d "$(DESTDIR)$(MANPREFIX)/man1"
-	install -m 755 "$(PROG)" "$(DESTDIR)$(PREFIX)/bin/"
-	install -m 644 "$(MAN)" "$(DESTDIR)$(MANPREFIX)/man1/"
-	@echo "Installation complete."
+install:
+	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(MANPREFIX)/man1"
+	install -m 755 $(PROG) "$(DESTDIR)$(PREFIX)/bin/"
+	install -m 644 $(MAN) "$(DESTDIR)$(MANPREFIX)/man1/"
 
 uninstall:
-	@echo "Uninstalling DPIBreak..."
-	rm -f "$(DESTDIR)$(PREFIX)/bin/$(PROG)"
-	rm -f "$(DESTDIR)$(MANPREFIX)/man1/$(MAN)"
-	@echo "Uninstallation complete."
-
-.PHONY: all build tarball clean
+	rm -f "$(DESTDIR)$(PREFIX)/bin/$(PROG)" "$(DESTDIR)$(MANPREFIX)/man1/$(MAN)"
 
 ifneq ($(wildcard Cargo.toml),)
 VERSION := $(shell cargo metadata --format-version=1 --no-deps \
 		| jq -r '.packages[] | select(.name == "dpibreak") | .version')
+endif
+
+# rustup toolchain to build with, e.g. the Rustc version recorded in
+# the .buildinfo of the release to reproduce.
+TOOLCHAIN = $(if $(RUSTC_VERSION),+$(RUSTC_VERSION))
+
+# For reproducible build, keep the build host's paths out of the
+# binary. With rust-src installed, rustc points std paths at the local
+# sysroot. Map them back to what a toolchain without it uses.
+CARGO_HOME ?= $(HOME)/.cargo
+RUST_SYSROOT := $(shell rustc $(TOOLCHAIN) --print sysroot)
+RUST_COMMIT := $(shell rustc $(TOOLCHAIN) -vV | sed -n 's/^commit-hash: //p')
+RUST_HOST := $(shell rustc $(TOOLCHAIN) -vV | sed -n 's/^host: //p')
+export RUSTFLAGS += --remap-path-prefix=$(CARGO_HOME)=/cargo \
+	--remap-path-prefix=$(RUST_SYSROOT)/lib/rustlib/src/rust=/rustc/$(RUST_COMMIT)
+
+# Likewise, link musl targets with the toolchain's rust-lld rather than
+# the host's C toolchain.
+ifneq ($(findstring musl,$(BUILD_TARGET)),)
+RUSTFLAGS += -C linker=rust-lld
 endif
 
 ifneq ($(wildcard .git),)
@@ -57,76 +67,47 @@ SOURCE_DATE_EPOCH := $(shell git log -1 --format=%ct)
 export SOURCE_DATE_EPOCH
 endif
 
-all: build
+DISTDIR  = dist
+DISTNAME = $(PROG)-$(VERSION)
+ARCHIVE  = $(DISTNAME)-$(BUILD_TARGET)
+STAGE    = $(DISTDIR)/$(DISTNAME)
+BIN      = $(DISTDIR)/$(BUILD_TARGET)/$(PROG)
 
 build:
-	cargo build --release --locked --target "$(BUILD_TARGET)"
+	cargo $(TOOLCHAIN) build --release --locked --target "$(BUILD_TARGET)"
+	mkdir -p "$(DISTDIR)/$(BUILD_TARGET)"
+	cp "target/$(BUILD_TARGET)/release/$(PROG)" "$(BIN)"
+	$(STRIP) --strip-unneeded "$(BIN)"
 
-DIST_ELEMS = $(PROG) $(MAN) README.md CHANGELOG COPYING Makefile
-DISTDIR    = dist
-DISTNAME   = $(PROG)-$(VERSION)
-ARCHIVE    = $(PROG)-$(VERSION)-$(BUILD_TARGET)
-TARBALL    = $(DISTDIR)/$(ARCHIVE).tar.gz
-SHA256     = $(TARBALL).sha256
-BUILDINFO  = $(DISTDIR)/$(ARCHIVE).buildinfo
-
-tarball: $(SHA256) $(BUILDINFO)
-
-$(DISTDIR):
-	mkdir -p "$@"
-
-$(DISTDIR)/$(DISTNAME): | $(DISTDIR)
-	mkdir -p "$@"
-
-$(TARBALL): build $(DIST_ELEMS) | $(DISTDIR)/$(DISTNAME)
-	cp $(DIST_ELEMS) "$(DISTDIR)/$(DISTNAME)"
+tarball: build
+	rm -rf "$(STAGE)"
+	mkdir -p "$(STAGE)"
+	cp "$(BIN)" $(MAN) README.md CHANGELOG.md COPYING Makefile "$(STAGE)"
 	tar -C "$(DISTDIR)" \
 	    --sort=name \
 	    --mtime="@$(SOURCE_DATE_EPOCH)" \
 	    --owner=0 --group=0 --numeric-owner \
-	    -czf "$@" "$(DISTNAME)"
-
-$(SHA256): $(TARBALL)
-	{ cd $(DISTDIR) && sha256sum "$(ARCHIVE).tar.gz"; } > "$@"
-
-$(BUILDINFO): $(TARGET) | $(DISTDIR)
+	    -czf "$(DISTDIR)/$(ARCHIVE).tar.gz" "$(DISTNAME)"
+	cd "$(DISTDIR)" && sha256sum "$(ARCHIVE).tar.gz" > "$(ARCHIVE).tar.gz.sha256"
 	{ \
-	  echo "Name:	    $(PROJECT)"; \
-	  echo "Version:    $(VERSION)"; \
-	  echo "Commit:	    $$(git rev-parse HEAD)"; \
-	  echo "Target:	    $(BUILD_TARGET)"; \
-	  echo "Rustc:	    $$(rustc --version)"; \
-	  echo "Cargo:	    $$(cargo --version)"; \
-	  echo "Date:	    $$(date -u -d @$(SOURCE_DATE_EPOCH) +%Y-%m-%dT%H:%M:%SZ)"; \
-	  echo "Host:	    $$(uname -srvmo)"; \
+	  echo "Name:         $(PROJECT)"; \
+	  echo "Version:      $(VERSION)"; \
+	  echo "Commit:       $$(git rev-parse HEAD)"; \
+	  echo "Target:       $(BUILD_TARGET)"; \
+	  echo "Rustc:        $$(rustc $(TOOLCHAIN) --version)"; \
+	  echo "Cargo:        $$(cargo $(TOOLCHAIN) --version)"; \
+	  echo "Strip:        $$($(STRIP) --version | sed -n -e 1p \
+	    -e 's/^ *\(LLVM version\)/\1/p' | paste -sd ' ' -)"; \
+	  echo "Date:         $$(date -u -d @$(SOURCE_DATE_EPOCH) +%Y-%m-%dT%H:%M:%SZ)"; \
+	  echo "Host:         $$(uname -srvmo)"; \
 	  case "$(BUILD_TARGET)" in \
 	    *gnu*) \
 	      if getconf GNU_LIBC_VERSION >/dev/null 2>&1; then \
-		    echo "libc:	      $$(getconf GNU_LIBC_VERSION)"; \
+	        echo "libc:         $$(getconf GNU_LIBC_VERSION)"; \
 	      else \
-	        echo "libc:	      $$(ldd --version 2>&1 | head -n1 || true)"; \
+	        echo "libc:         $$(ldd --version 2>&1 | head -n1 || true)"; \
 	      fi;; \
-	    *musl*) echo "libc:       musl";; \
-	    *)      echo "libc:       unknown";; \
+	    *musl*) echo "libc:         musl";; \
+	    *)      echo "libc:         unknown";; \
 	  esac; \
-	} > "$@"
-clean:
-	rm -rf "$(PROG)" \
-	       "$(DISTDIR)/$(DISTNAME)" \
-	       "$(TARBALL)" \
-	       "$(SHA256)" \
-	       "$(BUILDINFO)"
-	cargo clean
-
-.PHONY: help
-help:
-	@echo "Usage: make [target]"
-	@echo ""
-	@echo "Targets:"
-	@echo "	 all	    Build the project (default)"
-	@echo "	 build	    Build the release binary"
-	@echo "	 install    Install the binary and man page"
-	@echo "	 uninstall  Uninstall the binary and man page"
-	@echo "	 tarball    Create a distributable tarball"
-	@echo "	 clean	    Remove build artifacts"
-	@echo "	 help	    Show this help message"
+	} > "$(DISTDIR)/$(ARCHIVE).buildinfo"

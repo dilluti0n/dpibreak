@@ -1,4 +1,4 @@
-.TH DPIBREAK 1 "April 2026" "DPIBreak v0.6" "User Commands"
+.TH DPIBREAK 1 "December 2026" "DPIBreak v0.7" "User Commands"
 .nh
 .ad l
 
@@ -100,6 +100,13 @@ expected. It can be useful if your router/firewall provides an option
 to disable TCP checksum verification. Implicitly enables
 .BR \-\-fake .
 .TP
+.B \-\-fake\-sni \fI<domain>\fR
+Override the Server Name Indication (SNI) hostname of
+.B fake
+ClientHello packets. Implicitly enables
+.BR \-\-fake .
+(Default: www.microsoft.com)
+.TP
 .BR \-o ", " \-\-segment-order " \fI<u32,u32,...>\fR"
 Specify the order in which TCP segments of the TLS ClientHello are
 transmitted. The argument is a comma-separated list of byte offsets,
@@ -122,6 +129,28 @@ used for IPv4 and IPv6. (Default: 1)
 .B \-\-nft\-command \fI<string>\fR
 .Linux only.
 Custom nftables command to be executed. (Default: nft)
+.TP
+.B \-\-no\-rules
+.Linux only.
+Do not install or clean up any nftables/iptables rules. You are
+responsible for sending outgoing TLS ClientHello packets to the NFQUEUE
+selected by
+.B \-\-queue\-num
+and for excluding packets injected by DPIBreak, which carry the
+firewall mark bits selected by
+.BR \-\-mark ,
+e.g.
+.B meta mark & 0x40000000 == 0x40000000 return
+in nftables. ClientHello detection is then done in userspace.
+.TP
+.B \-\-mark \fI<u32>\fR
+.Linux only.
+Firewall mark bits set on packets injected by DPIBreak, so that the
+rules do not queue them again. They are ORed into the mark of the
+packet being replaced, so choose bits that policy routing and other
+firewall rules do not use. Decimal, or hexadecimal with a
+.B 0x
+prefix. Must not be zero. (Default: 0x40000000)
 .TP
 .B \-\-log\-level \fI<debug|info|warning|error>\fR
 Set the logging level (Default: warning).
@@ -191,14 +220,31 @@ Use a custom NFQUEUE on Linux:
 .RE
 .PP
 
+.SH ENVIRONMENT
+.TP
+.B DPIBREAK_PID_FILE
+Path of the pid file. Defaults to
+.IR /run/dpibreak.pid .
+If set to
+.IR /dev/null ,
+no pid file is written and nothing stops another instance from
+running. Linux only.
+.TP
+.B DPIBREAK_LOG_FILE
+Path of the daemon log file. Defaults to
+.IR /var/log/dpibreak.log .
+Linux only.
+
 .SH FILES
 .TP
 .I /run/dpibreak.pid
 Whether running as a daemon or not, DPIBreak will fail through this
-file if another instance is already running on the system.
+file if another instance is already running on the system. See
+.BR DPIBREAK_PID_FILE .
 .TP
 .I /var/log/dpibreak.log
-Only for daemon. log goes here.
+Only for daemon. log goes here. See
+.BR DPIBREAK_LOG_FILE .
 
 .SH BUGS
 There are three types of bugs:

@@ -17,7 +17,7 @@
 
 [package]
 name = "dpibreak"
-version = "0.6.2"
+version = "0.7.0-rc1"
 authors = ["Dilluti0n <hskim@dilluti0n.com>"]
 edition = "2024"
 rust-version = "1.88"
@@ -33,12 +33,13 @@ members = ["crates/windivert/"]
 
 [dependencies]
 anyhow = "1"
-etherparse = "0.18"
+etherparse = "0.21"
+lexopt = "0.3"
+log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nfq = "0.2.6"
 socket2 = { version = "0.6", features = ["all"] }
-daemonize = "0.5.0"
 libc = "0.2"
 thiserror = "2.0.18"
 
@@ -50,12 +51,12 @@ windows = { version = "0.62", features = ["Win32", "Win32_System", "Win32_System
 [build-dependencies]
 winres = "0.1"
 
-# preprocess dpibreak.1.in
-# chrono = { version = "0.4", features = ["clock"] }
-
 [profile.release]
 lto = true
 panic = "abort"
+# Optimize the whole crate graph as one unit, so inlining does not
+# depend on how code happens to be split across units.
+codegen-units = 1
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
