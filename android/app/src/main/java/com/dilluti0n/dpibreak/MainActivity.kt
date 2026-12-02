@@ -13,21 +13,28 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -49,6 +56,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -63,27 +71,28 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val dpibreak = Dpibreak(this)
+        val settings = Settings(this)
         setContent {
-            MaterialTheme { App(dpibreak) }
+            MaterialTheme { App(dpibreak, settings) }
         }
     }
 }
 
 @Composable
-private fun App(dpibreak: Dpibreak) {
+private fun App(dpibreak: Dpibreak, settings: Settings) {
     var showLog by rememberSaveable { mutableStateOf(false) }
 
     if (showLog) {
         BackHandler { showLog = false }
         LogScreen(dpibreak.logFile, onBack = { showLog = false })
     } else {
-        MainScreen(dpibreak, onShowLog = { showLog = true })
+        MainScreen(dpibreak, settings, onShowLog = { showLog = true })
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainScreen(dpibreak: Dpibreak, onShowLog: () -> Unit) {
+private fun MainScreen(dpibreak: Dpibreak, settings: Settings, onShowLog: () -> Unit) {
     var status by remember { mutableStateOf<Status?>(null) }
     var busy by remember { mutableStateOf<String?>("Checking…") }
     var noRoot by remember { mutableStateOf(false) } // found when starting or stopping
@@ -137,7 +146,7 @@ private fun MainScreen(dpibreak: Dpibreak, onShowLog: () -> Unit) {
         },
     ) { padding ->
         Column(
-            Modifier.padding(padding).padding(16.dp),
+            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             MainSwitch(
@@ -150,7 +159,7 @@ private fun MainScreen(dpibreak: Dpibreak, onShowLog: () -> Unit) {
                     busy = if (on) "Starting…" else "Stopping…"
                     scope.launch {
                         val outcome = withContext(Dispatchers.IO) {
-                            if (on) dpibreak.start() else dpibreak.stop()
+                            if (on) dpibreak.start(settings.args()) else dpibreak.stop()
                         }
                         noRoot = outcome == Outcome.NoRoot
                         error = (outcome as? Outcome.Failed)?.message
@@ -159,14 +168,10 @@ private fun MainScreen(dpibreak: Dpibreak, onShowLog: () -> Unit) {
                     }
                 },
             )
-            if (noRoot) {
-                Text(
-                    "Need root access",
-                    Modifier.padding(horizontal = 24.dp),
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            error?.let { Text(it, fontFamily = FontFamily.Monospace) }
+            if (noRoot) ErrorCard("Need root access")
+            error?.let { ErrorCard(it, monospace = true) }
+            // Options apply when dpibreak starts, so they are locked while it runs.
+            SettingsSection(settings, enabled = busy == null && status != Status.RUNNING)
         }
     }
 
@@ -205,6 +210,117 @@ private fun MainSwitch(
             // The whole bar toggles, so the switch itself takes no clicks.
             Switch(checked = checked, onCheckedChange = null, enabled = enabled)
         }
+    }
+}
+
+/** What went wrong when starting or stopping, under the switch that did it. */
+@Composable
+private fun ErrorCard(message: String, monospace: Boolean = false) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        ),
+    ) {
+        Text(
+            message.trimEnd(),
+            Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+            fontFamily = if (monospace) FontFamily.Monospace else null,
+            style = if (monospace) MaterialTheme.typography.bodySmall else LocalTextStyle.current,
+        )
+    }
+}
+
+@Composable
+private fun SettingsSection(settings: Settings, enabled: Boolean) {
+    Column {
+        FieldItem(
+            "Segment order",
+            "-o",
+            value = settings.segmentOrder,
+            onValueChange = { settings.segmentOrder = it },
+            default = "0,1",
+            enabled = enabled,
+        )
+        SwitchItem(
+            "Fake ClientHello",
+            "--fake",
+            checked = settings.fake,
+            onCheckedChange = { settings.fake = it },
+            enabled = enabled,
+        )
+        Column(Modifier.padding(start = 24.dp)) {
+            val fakeEnabled = enabled && settings.fake
+            FieldItem(
+                "TTL",
+                "--fake-ttl",
+                value = settings.fakeTtl,
+                onValueChange = { settings.fakeTtl = it },
+                default = "8",
+                enabled = fakeEnabled,
+                keyboardType = KeyboardType.Number,
+            )
+            SwitchItem(
+                "Auto TTL",
+                "--fake-autottl",
+                checked = settings.fakeAutoTtl,
+                onCheckedChange = { settings.fakeAutoTtl = it },
+                enabled = fakeEnabled,
+            )
+        }
+    }
+}
+
+/** A setting with its dpibreak flag. An empty [value] shows [default] dimmed. */
+@Composable
+private fun FieldItem(
+    title: String,
+    flag: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    default: String,
+    enabled: Boolean,
+    keyboardType: KeyboardType = KeyboardType.Text,
+) {
+    ListItem(
+        enabled = enabled,
+        supportingContent = { Text(flag, fontFamily = FontFamily.Monospace) },
+        trailingContent = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.width(96.dp),
+                enabled = enabled,
+                // Not the small text of the trailing slot.
+                textStyle = MaterialTheme.typography.bodyLarge,
+                // No label, so that the placeholder shows even unfocused.
+                placeholder = { Text(default) },
+                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                singleLine = true,
+            )
+        },
+    ) {
+        Text(title)
+    }
+}
+
+@Composable
+private fun SwitchItem(
+    title: String,
+    flag: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean,
+) {
+    ListItem(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        enabled = enabled,
+        supportingContent = { Text(flag, fontFamily = FontFamily.Monospace) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
+    ) {
+        Text(title)
     }
 }
 

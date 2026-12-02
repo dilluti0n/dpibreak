@@ -35,9 +35,9 @@ class Dpibreak(context: Context) {
         return if (r?.output?.trim() == "running") Status.RUNNING else Status.STOPPED
     }
 
-    fun start(): Outcome = asRoot(
+    fun start(args: List<String>): Outcome = asRoot(
         """
-            DPIBREAK_PID_FILE=$pidFile DPIBREAK_LOG_FILE=$logFile $bin -d || exit 1
+            DPIBREAK_PID_FILE=$pidFile DPIBREAK_LOG_FILE=$logFile $bin -d ${args.joinToString(" ", transform = ::quote)} || exit 1
             sleep 0.5
             $isRunning && exit 0
             tail -n 20 $logFile
@@ -71,6 +71,9 @@ class Dpibreak(context: Context) {
             )
         }
     }
+
+    /** Quote [s] as one shell word: the script runs as root. */
+    private fun quote(s: String) = "'" + s.replace("'", "'\\''") + "'"
 
     companion object {
         private const val ROOT = "dpibreak: running as root"
