@@ -22,7 +22,7 @@ fun gitCommit(): String = runCatching {
     }.standardOutput.asText.get().trim()
 }.getOrDefault("")
 
-// The dpibreak package in Cargo.toml, for the About dialog.
+// The dpibreak package in Cargo.toml, for the About page.
 val cargoPackage: Map<*, *> = run {
     val json = providers.exec {
         workingDir = dpibreakDir.asFile
@@ -50,7 +50,7 @@ android {
         // Release builds leave it empty, so they do not depend on the
         // state of the checkout; versionName already names the tag.
         buildConfigField("String", "GIT_COMMIT", "\"\"")
-        for (key in listOf("description", "homepage", "license")) {
+        for (key in listOf("description", "homepage", "repository", "license")) {
             buildConfigField("String", key.uppercase(), quote(cargoPackage[key]))
         }
     }

@@ -8,27 +8,31 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,7 +45,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -56,12 +59,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.io.File
@@ -87,25 +91,30 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun App(dpibreak: Dpibreak, settings: Settings) {
-    var showLog by rememberSaveable { mutableStateOf(false) }
+    var screen by rememberSaveable { mutableStateOf(Screen.MAIN) }
 
-    if (showLog) {
-        BackHandler { showLog = false }
-        LogScreen(dpibreak.logFile, onBack = { showLog = false })
-    } else {
-        MainScreen(dpibreak, settings, onShowLog = { showLog = true })
+    when (screen) {
+        Screen.MAIN -> MainScreen(dpibreak, settings, onShowAbout = { screen = Screen.ABOUT })
+        Screen.ABOUT -> {
+            BackHandler { screen = Screen.MAIN }
+            AboutScreen(onShowLog = { screen = Screen.LOG }, onBack = { screen = Screen.MAIN })
+        }
+        Screen.LOG -> {
+            BackHandler { screen = Screen.ABOUT }
+            LogScreen(dpibreak.logFile, onBack = { screen = Screen.ABOUT })
+        }
     }
 }
 
+private enum class Screen { MAIN, ABOUT, LOG }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainScreen(dpibreak: Dpibreak, settings: Settings, onShowLog: () -> Unit) {
+private fun MainScreen(dpibreak: Dpibreak, settings: Settings, onShowAbout: () -> Unit) {
     var status by remember { mutableStateOf<Status?>(null) }
     var busy by remember { mutableStateOf<String?>("Checking…") }
     var noRoot by remember { mutableStateOf(false) } // found when starting or stopping
     var error by remember { mutableStateOf<String?>(null) }
-    var menu by remember { mutableStateOf(false) }
-    var about by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     // Check whenever the app comes to the screen, as dpibreak may have
@@ -129,24 +138,9 @@ private fun MainScreen(dpibreak: Dpibreak, settings: Settings, onShowLog: () -> 
             TopAppBar(
                 title = { Text("DPIBreak") },
                 actions = {
-                    IconButton(onClick = { menu = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "More")
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("View log") },
-                            onClick = {
-                                menu = false
-                                onShowLog()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("About") },
-                            onClick = {
-                                menu = false
-                                about = true
-                            },
-                        )
+                    // Straight to the page, as in WireGuard.
+                    IconButton(onClick = onShowAbout) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "About")
                     }
                 },
             )
@@ -182,7 +176,6 @@ private fun MainScreen(dpibreak: Dpibreak, settings: Settings, onShowLog: () -> 
         }
     }
 
-    if (about) AboutDialog(onDismiss = { about = false })
 }
 
 /** The on/off bar at the top of a screen, as in Android's Wi-Fi settings. */
@@ -331,29 +324,74 @@ private fun SwitchItem(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AboutDialog(onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
-        title = { Text("DPIBreak") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(BuildConfig.DESCRIPTION)
-                Text(version())
-                Text(BuildConfig.LICENSE)
-                Text(
-                    buildAnnotatedString {
-                        withLink(LinkAnnotation.Url(BuildConfig.HOMEPAGE)) {
-                            append(BuildConfig.HOMEPAGE)
-                        }
-                    },
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
+private fun AboutScreen(onShowLog: () -> Unit, onBack: () -> Unit) {
+    val uri = LocalUriHandler.current
+    val repository = BuildConfig.REPOSITORY.removeSuffix(".git")
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("About") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+            )
         },
-    )
+    ) { padding ->
+        Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
+            ListItem(
+                onClick = { uri.openUri(BuildConfig.HOMEPAGE) },
+                leadingContent = { AppIcon() },
+                supportingContent = { Text("${version()}\n${BuildConfig.DESCRIPTION}") },
+            ) {
+                Text("DPIBreak", style = MaterialTheme.typography.titleLarge)
+            }
+            AboutItem("View log", "Log of the last run", onShowLog)
+            AboutItem("Latest release", "$repository/releases/latest") { uri.openUri("$repository/releases/latest") }
+            AboutItem("Bug report", "$repository/issues") { uri.openUri("$repository/issues") }
+            AboutItem("License", BuildConfig.LICENSE) { uri.openUri(LICENSE_URL) }
+        }
+    }
 }
+
+/** An item of [AboutScreen], lined up with the name next to [AppIcon]. */
+@Composable
+private fun AboutItem(title: String, summary: String, onClick: () -> Unit) {
+    ListItem(
+        onClick = onClick,
+        leadingContent = { Spacer(Modifier.size(APP_ICON)) },
+        supportingContent = { Text(summary) },
+    ) {
+        Text(title)
+    }
+}
+
+/** The launcher icon. Compose cannot draw an adaptive icon, so its layers. */
+@Composable
+private fun AppIcon() {
+    Box(
+        Modifier
+            .size(APP_ICON)
+            .clip(RoundedCornerShape(APP_ICON / 4))
+            .background(colorResource(R.color.ic_launcher_background)),
+        contentAlignment = Alignment.Center,
+    ) {
+        // The visible part of an adaptive icon is the middle 72 of 108dp.
+        Image(
+            painterResource(R.drawable.ic_launcher_foreground),
+            contentDescription = null,
+            Modifier.requiredSize(APP_ICON * 108 / 72),
+        )
+    }
+}
+
+private val APP_ICON = 48.dp
+
+private const val LICENSE_URL = "https://git.dilluti0n.com/dpibreak.git/plain/COPYING"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -408,6 +446,7 @@ private fun readTail(file: File, max: Long = 64 * 1024): String = runCatching {
     }
 }.getOrDefault("")
 
+/** Debug builds also tell the commit they are built from. */
 private fun version(): String =
-    if (BuildConfig.GIT_COMMIT.isEmpty()) BuildConfig.VERSION_NAME
-    else "${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_COMMIT})"
+    if (BuildConfig.GIT_COMMIT.isEmpty()) "v${BuildConfig.VERSION_NAME}"
+    else "v${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_COMMIT})"
