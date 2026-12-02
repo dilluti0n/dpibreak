@@ -51,6 +51,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.io.File
 import java.io.RandomAccessFile
 import kotlinx.coroutines.Dispatchers
@@ -90,9 +91,20 @@ private fun MainScreen(dpibreak: Dpibreak, onShowLog: () -> Unit) {
     var about by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
-        status = withContext(Dispatchers.IO) { dpibreak.status() }
-        busy = null
+    // Check whenever the app comes to the screen: root may have been
+    // granted, or dpibreak may have stopped, in the meantime.
+    LifecycleResumeEffect(Unit) {
+        val job = scope.launch {
+            val before = busy
+            if (before != null && status != null) return@launch // starting or stopping
+            val now = withContext(Dispatchers.IO) { dpibreak.status() }
+            // Leave it to a start or stop begun in the meantime.
+            if (busy == before) {
+                status = now
+                busy = null
+            }
+        }
+        onPauseOrDispose { job.cancel() }
     }
 
     Scaffold(
