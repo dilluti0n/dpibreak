@@ -19,14 +19,15 @@ PREFIX ?= /usr/local
 MANPREFIX ?= $(PREFIX)/share/man
 
 BUILD_TARGET ?= x86_64-unknown-linux-musl
-# Must handle BUILD_TARGET binaries, e.g. llvm-strip when cross-building.
-STRIP ?= strip
+# llvm-strip of the toolchain's llvm-tools component. It handles every
+# BUILD_TARGET, and is the same whatever the build host is.
+STRIP ?= $(RUST_SYSROOT)/lib/rustlib/$(RUST_HOST)/bin/llvm-strip
 
 PROJECT = DPIBreak
 PROG = dpibreak
 MAN = dpibreak.1
 
-.PHONY: install uninstall tarball
+.PHONY: install uninstall build tarball
 
 install:
 	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(MANPREFIX)/man1"
@@ -51,8 +52,15 @@ TOOLCHAIN = $(if $(RUSTC_VERSION),+$(RUSTC_VERSION))
 CARGO_HOME ?= $(HOME)/.cargo
 RUST_SYSROOT := $(shell rustc $(TOOLCHAIN) --print sysroot)
 RUST_COMMIT := $(shell rustc $(TOOLCHAIN) -vV | sed -n 's/^commit-hash: //p')
+RUST_HOST := $(shell rustc $(TOOLCHAIN) -vV | sed -n 's/^host: //p')
 export RUSTFLAGS += --remap-path-prefix=$(CARGO_HOME)=/cargo \
 	--remap-path-prefix=$(RUST_SYSROOT)/lib/rustlib/src/rust=/rustc/$(RUST_COMMIT)
+
+# Likewise, link musl targets with the toolchain's rust-lld rather than
+# the host's C toolchain.
+ifneq ($(findstring musl,$(BUILD_TARGET)),)
+RUSTFLAGS += -C linker=rust-lld
+endif
 
 ifneq ($(wildcard .git),)
 SOURCE_DATE_EPOCH := $(shell git log -1 --format=%ct)
@@ -63,14 +71,18 @@ DISTDIR  = dist
 DISTNAME = $(PROG)-$(VERSION)
 ARCHIVE  = $(DISTNAME)-$(BUILD_TARGET)
 STAGE    = $(DISTDIR)/$(DISTNAME)
+BIN      = $(DISTDIR)/$(BUILD_TARGET)/$(PROG)
 
-tarball:
+build:
 	cargo $(TOOLCHAIN) build --release --locked --target "$(BUILD_TARGET)"
+	mkdir -p "$(DISTDIR)/$(BUILD_TARGET)"
+	cp "target/$(BUILD_TARGET)/release/$(PROG)" "$(BIN)"
+	$(STRIP) --strip-unneeded "$(BIN)"
+
+tarball: build
 	rm -rf "$(STAGE)"
 	mkdir -p "$(STAGE)"
-	cp "target/$(BUILD_TARGET)/release/$(PROG)" $(MAN) \
-	   README.md CHANGELOG.md COPYING Makefile "$(STAGE)"
-	$(STRIP) --strip-unneeded "$(STAGE)/$(PROG)"
+	cp "$(BIN)" $(MAN) README.md CHANGELOG.md COPYING Makefile "$(STAGE)"
 	tar -C "$(DISTDIR)" \
 	    --sort=name \
 	    --mtime="@$(SOURCE_DATE_EPOCH)" \

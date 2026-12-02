@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-FileCopyrightText: 2026 Dilluti0n <hskimse1@gmail.com>
+  SPDX-License-Identifier: GPL-3.0-or-later
+-->
+<resources>
+    <!-- The window behind the Compose UI, e.g. while the app starts. -->
+    <style name="Theme.DPIBreak" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

@@ -17,6 +17,7 @@ Windows: `.\build.ps1` (fetches WinDivert with
 Linux:
 
     rustup target add x86_64-unknown-linux-musl
+    rustup component add llvm-tools
     make tarball
 
 This builds a static musl binary, as the release does. To build against

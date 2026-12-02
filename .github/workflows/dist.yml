@@ -18,12 +18,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          components: llvm-tools
       - uses: Swatinem/rust-cache@v2
-
-      - name: Install musl tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
 
       - name: Build tarball
         run: make tarball BUILD_TARGET=${{ matrix.target }}
@@ -41,7 +37,7 @@ jobs:
             }
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-dist-${{ matrix.target }}
           path: |
@@ -79,7 +75,7 @@ jobs:
               }
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-dist
           path: |

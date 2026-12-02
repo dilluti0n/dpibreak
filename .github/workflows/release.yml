@@ -13,6 +13,9 @@ jobs:
   dist:
     uses: ./.github/workflows/dist.yml
 
+  android:
+    uses: ./.github/workflows/android.yml
+
   publish-crates-io:
     name: Publish to crates.io (Trusted Publishing)
     runs-on: ubuntu-latest
@@ -52,24 +55,40 @@ jobs:
 
   release:
     runs-on: ubuntu-latest
-    needs: [dist]
+    needs: [dist, android]
 
     steps:
       - uses: actions/checkout@v7
 
+      - name: Verify tag matches app version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          app_ver=$(sed -n 's/^dpibreakVersionName=//p' android/gradle.properties)
+          [ "$tag" = "$app_ver" ] || {
+            echo "Tag version ($tag) != app version ($app_ver)" >&2
+            exit 1
+          }
+
       - name: Download Linux artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: linux-dist-*
           merge-multiple: true
           path: upload
 
       - name: Download Windows artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: windows-dist
           path: upload
 
+      - name: Download Android artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: android-dist
+          path: upload
+
+      # The APK is added once it is signed, by scripts/sign.sh.
       - name: Merge checksums
         run: cat upload/*.sha256 > sha256sum.txt
 
@@ -86,6 +105,8 @@ jobs:
               base=$(basename "$f")
               echo "- [$base](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$base)"
             done
+            apk="dpibreak-${GITHUB_REF_NAME#v}.apk"
+            echo "- [$apk](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$apk)"
             echo
             echo "## Manual"
             echo "- [dpibreak(1)](https://git.dilluti0n.com/dpibreak.git/about/dpibreak.1?h=${{ github.ref_name }}%5E%7Bcommit%7D)"
@@ -116,50 +137,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # A draft, published by scripts/sign.sh once the APK is signed.
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           body_path: auto_notes.md
+          draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             upload/*.tar.gz
             upload/*.zip
+            upload/*-unsigned.apk
             sha256sum.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  publish-winget:
-    name: Submit winget manifest update
-    runs-on: windows-latest
-    needs: [release]
-    steps:
-      - name: Download wingetcreate
-        shell: pwsh
-        run: |
-          Invoke-WebRequest `
-            -Uri https://aka.ms/wingetcreate/latest `
-            -OutFile wingetcreate.exe
-
-      - name: Update manifest and submit PR
-        shell: pwsh
-        env:
-          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-        run: |
-          $version = "${{ github.ref_name }}".TrimStart('v')
-          $url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/dpibreak-$version-x86_64-pc-windows-msvc.zip"
-          $out = Join-Path $env:RUNNER_TEMP "winget"
-
-          ./wingetcreate.exe update Dilluti0n.DPIBreak `
-            --version $version `
-            --urls $url `
-            --out $out
-
-          # Update RelativeFilePath on Dilluti0n.DPIBreak.installer.yaml
-          $installer = Get-ChildItem -Path $out -Recurse -Filter '*.installer.yaml' `
-            | Select-Object -First 1
-          (Get-Content $installer.FullName) `
-            -replace '(RelativeFilePath:).*', "`$1 dpibreak-$version\dpibreak.exe" `
-            | Set-Content $installer.FullName
-
-          ./wingetcreate.exe submit $installer.Directory.FullName `
-            --token $env:WINGET_TOKEN

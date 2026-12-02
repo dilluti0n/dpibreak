@@ -8,6 +8,9 @@ Linux:
   the pid file.
 - `--mark` to choose the firewall mark bits set on injected packets.
 
+Android:
+- Minimal viable app.
+
 ### Changed
 Linux:
 - nftables: ClientHello forwarded through this host (e.g. a
