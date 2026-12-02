@@ -86,13 +86,14 @@ private fun App(dpibreak: Dpibreak) {
 private fun MainScreen(dpibreak: Dpibreak, onShowLog: () -> Unit) {
     var status by remember { mutableStateOf<Status?>(null) }
     var busy by remember { mutableStateOf<String?>("Checking…") }
+    var noRoot by remember { mutableStateOf(false) } // found when starting or stopping
     var error by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     var about by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    // Check whenever the app comes to the screen: root may have been
-    // granted, or dpibreak may have stopped, in the meantime.
+    // Check whenever the app comes to the screen, as dpibreak may have
+    // stopped in the meantime.
     LifecycleResumeEffect(Unit) {
         val job = scope.launch {
             val before = busy
@@ -140,24 +141,31 @@ private fun MainScreen(dpibreak: Dpibreak, onShowLog: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             MainSwitch(
-                title = busy ?: when (status) {
-                    Status.RUNNING -> "Running"
-                    Status.STOPPED -> "Stopped"
-                    else -> "Need root access"
-                },
+                title = busy ?: if (status == Status.RUNNING) "Running" else "Stopped",
                 checked = status == Status.RUNNING,
-                enabled = busy == null && status != Status.NO_ROOT,
+                // Not locked without root, so that it can be tried again
+                // once root is granted.
+                enabled = busy == null,
                 onCheckedChange = { on ->
                     busy = if (on) "Starting…" else "Stopping…"
                     scope.launch {
-                        error = withContext(Dispatchers.IO) {
+                        val outcome = withContext(Dispatchers.IO) {
                             if (on) dpibreak.start() else dpibreak.stop()
                         }
+                        noRoot = outcome == Outcome.NoRoot
+                        error = (outcome as? Outcome.Failed)?.message
                         status = withContext(Dispatchers.IO) { dpibreak.status() }
                         busy = null
                     }
                 },
             )
+            if (noRoot) {
+                Text(
+                    "Need root access",
+                    Modifier.padding(horizontal = 24.dp),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             error?.let { Text(it, fontFamily = FontFamily.Monospace) }
         }
     }

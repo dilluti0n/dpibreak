@@ -5,13 +5,13 @@ package com.dilluti0n.dpibreak
 
 import java.io.IOException
 
-object RootShell {
+object Shell {
     class Result(val code: Int, val output: String)
 
-    /** Run [script] with `su`. Returns null if `su` cannot be started. */
-    fun run(script: String): Result? {
+    /** Run [script] with [shell], "sh" or "su". Returns null if it cannot be started. */
+    fun run(shell: String, script: String): Result? {
         val process = try {
-            ProcessBuilder("su").redirectErrorStream(true).start()
+            ProcessBuilder(shell).redirectErrorStream(true).start()
         } catch (_: IOException) {
             return null
         }
