@@ -10,11 +10,11 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -26,8 +26,10 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -124,41 +127,65 @@ private fun MainScreen(dpibreak: Dpibreak, onShowLog: () -> Unit) {
             Modifier.padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    busy ?: when (status) {
-                        Status.RUNNING -> "Running"
-                        Status.STOPPED -> "Stopped"
-                        else -> "Need root access"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (busy == null && status == Status.NO_ROOT) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                )
-                Spacer(Modifier.weight(1f))
-                Switch(
-                    checked = status == Status.RUNNING,
-                    enabled = busy == null && status != Status.NO_ROOT,
-                    onCheckedChange = { on ->
-                        busy = if (on) "Starting…" else "Stopping…"
-                        scope.launch {
-                            error = withContext(Dispatchers.IO) {
-                                if (on) dpibreak.start() else dpibreak.stop()
-                            }
-                            status = withContext(Dispatchers.IO) { dpibreak.status() }
-                            busy = null
+            MainSwitch(
+                title = busy ?: when (status) {
+                    Status.RUNNING -> "Running"
+                    Status.STOPPED -> "Stopped"
+                    else -> "Need root access"
+                },
+                checked = status == Status.RUNNING,
+                enabled = busy == null && status != Status.NO_ROOT,
+                onCheckedChange = { on ->
+                    busy = if (on) "Starting…" else "Stopping…"
+                    scope.launch {
+                        error = withContext(Dispatchers.IO) {
+                            if (on) dpibreak.start() else dpibreak.stop()
                         }
-                    },
-                )
-            }
+                        status = withContext(Dispatchers.IO) { dpibreak.status() }
+                        busy = null
+                    }
+                },
+            )
             error?.let { Text(it, fontFamily = FontFamily.Monospace) }
         }
     }
 
     if (about) AboutDialog(onDismiss = { about = false })
+}
+
+/** The on/off bar at the top of a screen, as in Android's Wi-Fi settings. */
+@Composable
+private fun MainSwitch(
+    title: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Surface(
+        Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = if (checked) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        },
+    ) {
+        Row(
+            Modifier
+                .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleLarge,
+                color = LocalContentColor.current.copy(alpha = if (enabled) 1f else 0.38f),
+            )
+            // The whole bar toggles, so the switch itself takes no clicks.
+            Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        }
+    }
 }
 
 @Composable
