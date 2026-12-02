@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths: &paths
       - "android/**"
+      - "res/icon.svg"
       - "src/**"
       - "crates/**"
       - "build.rs"

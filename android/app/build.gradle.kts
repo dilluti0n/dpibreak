@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import javax.inject.Inject
+import javax.xml.parsers.DocumentBuilderFactory
 import org.gradle.process.ExecOperations
 
 plugins {
@@ -111,9 +112,87 @@ val buildDpibreak = tasks.register<BuildDpibreak>("buildDpibreak") {
     sourceDir.set(dpibreakDir)
 }
 
+/**
+ * Makes the launcher icon from res/icon.svg: its <path> becomes the
+ * foreground and its <rect> the background. The SVG has to stay that
+ * simple: a <rect> and then a <path> with a translate() and scale(),
+ * both with fill="#RRGGBB". Anything else fails the build rather than
+ * making a wrong icon.
+ */
+abstract class LauncherIcon : DefaultTask() {
+    @get:InputFile
+    abstract val svg: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val file = svg.get().asFile
+        fun expect(ok: Boolean, what: String) = check(ok) { "$file: $what; see LauncherIcon" }
+
+        val root = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).documentElement
+        val nodes = root.childNodes
+        val children = (0 until nodes.length).map { nodes.item(it) }
+            .filterIsInstance<org.w3c.dom.Element>()
+        expect(children.map { it.tagName } == listOf("rect", "path"), "expected only a <rect> and a <path>")
+        val (rect, path) = children
+        for (e in children) {
+            expect(!e.hasAttribute("style"), "<${e.tagName}> has style=; use fill=")
+            expect(e.getAttribute("fill").matches(Regex("#[0-9A-Fa-f]{6}")), "<${e.tagName}> needs fill=\"#RRGGBB\"")
+        }
+        val viewBox = root.getAttribute("viewBox").trim().split(Regex("\\s+")).mapNotNull { it.toDoubleOrNull() }
+        expect(viewBox.size == 4, "expected viewBox=\"x y width height\"")
+        val transform = Regex("""translate\(([^,]+),([^)]+)\)\s*scale\(([^,]+),([^)]+)\)""")
+            .matchEntire(path.getAttribute("transform").trim())
+        expect(transform != null, "expected <path transform=\"translate(x,y) scale(x,y)\">")
+        val (tx, ty, sx, sy) = transform!!.destructured
+        val d = path.getAttribute("d").trim().split(Regex("\\s+")).joinToString(" ")
+
+        // The whole SVG goes into the middle 54dp of 108dp. Its shield
+        // is then about 48dp high, the usual size for a launcher icon.
+        val size = 54.0
+        val scale = size / maxOf(viewBox[2], viewBox[3])
+        val offset = (108 - size) / 2
+
+        val out = outputDir.get().asFile
+        File(out, "drawable").mkdirs()
+        File(out, "drawable/ic_launcher_foreground.xml").writeText(
+            """
+            <vector xmlns:android="http://schemas.android.com/apk/res/android"
+                android:width="108dp" android:height="108dp"
+                android:viewportWidth="108" android:viewportHeight="108">
+                <group android:scaleX="$scale" android:scaleY="$scale"
+                    android:translateX="${offset - viewBox[0] * scale}"
+                    android:translateY="${offset - viewBox[1] * scale}">
+                    <group android:scaleX="$sx" android:scaleY="$sy"
+                        android:translateX="$tx" android:translateY="$ty">
+                        <path android:fillColor="${path.getAttribute("fill")}"
+                            android:pathData="$d" />
+                    </group>
+                </group>
+            </vector>
+            """.trimIndent(),
+        )
+        File(out, "values").mkdirs()
+        File(out, "values/ic_launcher.xml").writeText(
+            """
+            <resources>
+                <color name="ic_launcher_background">${rect.getAttribute("fill")}</color>
+            </resources>
+            """.trimIndent(),
+        )
+    }
+}
+
+val launcherIcon = tasks.register<LauncherIcon>("launcherIcon") {
+    svg.set(dpibreakDir.file("res/icon.svg"))
+}
+
 androidComponents {
     onVariants { variant ->
         variant.sources.jniLibs?.addGeneratedSourceDirectory(buildDpibreak, BuildDpibreak::outputDir)
+        variant.sources.res?.addGeneratedSourceDirectory(launcherIcon, LauncherIcon::outputDir)
     }
 }
 
