@@ -33,7 +33,7 @@ members = ["crates/windivert/"]
 
 [dependencies]
 anyhow = "1"
-etherparse = "0.18"
+etherparse = "0.21"
 lexopt = "0.3"
 log = "0.4"
 
