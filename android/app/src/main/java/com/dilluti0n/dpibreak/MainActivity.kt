@@ -3,7 +3,10 @@
 
 package com.dilluti0n.dpibreak
 
+import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -64,6 +67,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -130,6 +136,7 @@ private fun MainScreen(dpibreak: Dpibreak, settings: Settings, onShowAbout: () -
     var noRoot by remember { mutableStateOf(false) } // found when starting or stopping
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val haptic = rememberHaptic()
 
     // Check whenever the app comes to the screen, as dpibreak may have
     // stopped in the meantime.
@@ -171,6 +178,7 @@ private fun MainScreen(dpibreak: Dpibreak, settings: Settings, onShowAbout: () -
                 // once root is granted.
                 enabled = busy == null,
                 onCheckedChange = { on ->
+                    haptic(if (on) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
                     busy = if (on) "Starting…" else "Stopping…"
                     scope.launch {
                         val outcome = withContext(Dispatchers.IO) {
@@ -180,6 +188,8 @@ private fun MainScreen(dpibreak: Dpibreak, settings: Settings, onShowAbout: () -
                         error = (outcome as? Outcome.Failed)?.message
                         status = withContext(Dispatchers.IO) { dpibreak.status() }
                         busy = null
+                        // It may take a while, so tell when it is done.
+                        haptic(if (outcome == Outcome.Done) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
                     }
                 },
             )
@@ -327,9 +337,13 @@ private fun SwitchItem(
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean,
 ) {
+    val haptic = rememberHaptic()
     ListItem(
         checked = checked,
-        onCheckedChange = onCheckedChange,
+        onCheckedChange = {
+            haptic(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+            onCheckedChange(it)
+        },
         enabled = enabled,
         supportingContent = { Text(flag, fontFamily = FontFamily.Monospace) },
         trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
@@ -404,6 +418,25 @@ private fun AppIcon() {
 }
 
 private val APP_ICON = 48.dp
+
+/**
+ * Haptic feedback, only on phones whose vibrator makes it crisp, not a
+ * buzz. It still follows the system setting for touch feedback.
+ */
+@Composable
+private fun rememberHaptic(): (HapticFeedbackType) -> Unit {
+    val feedback = LocalHapticFeedback.current
+    val context = LocalContext.current
+    return remember(feedback) {
+        val vibrator = context.getSystemService(Vibrator::class.java)
+        val crisp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            vibrator.areAllPrimitivesSupported(
+                VibrationEffect.Composition.PRIMITIVE_CLICK,
+                VibrationEffect.Composition.PRIMITIVE_TICK,
+            )
+        if (crisp) feedback::performHapticFeedback else { _ -> }
+    }
+}
 
 private const val LICENSE_URL = "https://git.dilluti0n.com/dpibreak.git/plain/COPYING"
 
