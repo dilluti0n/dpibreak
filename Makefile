@@ -27,7 +27,7 @@ PROJECT = DPIBreak
 PROG = dpibreak
 MAN = dpibreak.1
 
-.PHONY: install uninstall tarball
+.PHONY: install uninstall build tarball
 
 install:
 	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(MANPREFIX)/man1"
@@ -71,14 +71,18 @@ DISTDIR  = dist
 DISTNAME = $(PROG)-$(VERSION)
 ARCHIVE  = $(DISTNAME)-$(BUILD_TARGET)
 STAGE    = $(DISTDIR)/$(DISTNAME)
+BIN      = $(DISTDIR)/$(BUILD_TARGET)/$(PROG)
 
-tarball:
+build:
 	cargo $(TOOLCHAIN) build --release --locked --target "$(BUILD_TARGET)"
+	mkdir -p "$(DISTDIR)/$(BUILD_TARGET)"
+	cp "target/$(BUILD_TARGET)/release/$(PROG)" "$(BIN)"
+	$(STRIP) --strip-unneeded "$(BIN)"
+
+tarball: build
 	rm -rf "$(STAGE)"
 	mkdir -p "$(STAGE)"
-	cp "target/$(BUILD_TARGET)/release/$(PROG)" $(MAN) \
-	   README.md CHANGELOG.md COPYING Makefile "$(STAGE)"
-	$(STRIP) --strip-unneeded "$(STAGE)/$(PROG)"
+	cp "$(BIN)" $(MAN) README.md CHANGELOG.md COPYING Makefile "$(STAGE)"
 	tar -C "$(DISTDIR)" \
 	    --sort=name \
 	    --mtime="@$(SOURCE_DATE_EPOCH)" \
