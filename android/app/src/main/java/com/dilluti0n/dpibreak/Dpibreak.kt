@@ -14,7 +14,7 @@ class Dpibreak(context: Context) {
     // Device-protected storage, so that it is usable before the first unlock.
     private val dir = context.createDeviceProtectedStorageContext().filesDir
     private val pidFile = File(dir, "dpibreak.pid").path
-    private val logFile = File(dir, "dpibreak.log").path
+    val logFile = File(dir, "dpibreak.log")
 
     // dpibreak holds flock on the pid file while running, so a stale
     // file left by a crash does not count. toybox flock takes an fd.
