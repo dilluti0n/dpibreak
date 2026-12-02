@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [master]
+    paths-ignore: ["android/**", "Documentation/**"]
   pull_request:
+    paths-ignore: ["android/**", "Documentation/**"]
 
 jobs:
   fmt:
