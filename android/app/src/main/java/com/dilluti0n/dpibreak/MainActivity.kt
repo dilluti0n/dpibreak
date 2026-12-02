@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,7 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.io.RandomAccessFile
@@ -75,13 +80,16 @@ private fun App(dpibreak: Dpibreak) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MainScreen(dpibreak: Dpibreak, onShowLog: () -> Unit) {
-    var status by remember { mutableStateOf<Status?>(null) } // null: busy
+    var status by remember { mutableStateOf<Status?>(null) }
+    var busy by remember { mutableStateOf<String?>("Checking…") }
     var error by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
+    var about by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         status = withContext(Dispatchers.IO) { dpibreak.status() }
+        busy = null
     }
 
     Scaffold(
@@ -100,6 +108,13 @@ private fun MainScreen(dpibreak: Dpibreak, onShowLog: () -> Unit) {
                                 onShowLog()
                             },
                         )
+                        DropdownMenuItem(
+                            text = { Text("About") },
+                            onClick = {
+                                menu = false
+                                about = true
+                            },
+                        )
                     }
                 },
             )
@@ -109,22 +124,32 @@ private fun MainScreen(dpibreak: Dpibreak, onShowLog: () -> Unit) {
             Modifier.padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (status == Status.NO_ROOT) {
-                Text("Need root access", color = MaterialTheme.colorScheme.error)
-            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(version(), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    busy ?: when (status) {
+                        Status.RUNNING -> "Running"
+                        Status.STOPPED -> "Stopped"
+                        else -> "Need root access"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (busy == null && status == Status.NO_ROOT) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                )
                 Spacer(Modifier.weight(1f))
                 Switch(
                     checked = status == Status.RUNNING,
-                    enabled = status == Status.RUNNING || status == Status.STOPPED,
+                    enabled = busy == null && status != Status.NO_ROOT,
                     onCheckedChange = { on ->
-                        status = null
+                        busy = if (on) "Starting…" else "Stopping…"
                         scope.launch {
                             error = withContext(Dispatchers.IO) {
                                 if (on) dpibreak.start() else dpibreak.stop()
                             }
                             status = withContext(Dispatchers.IO) { dpibreak.status() }
+                            busy = null
                         }
                     },
                 )
@@ -132,6 +157,32 @@ private fun MainScreen(dpibreak: Dpibreak, onShowLog: () -> Unit) {
             error?.let { Text(it, fontFamily = FontFamily.Monospace) }
         }
     }
+
+    if (about) AboutDialog(onDismiss = { about = false })
+}
+
+@Composable
+private fun AboutDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+        title = { Text("DPIBreak") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(BuildConfig.DESCRIPTION)
+                Text(version())
+                Text(BuildConfig.LICENSE)
+                Text(
+                    buildAnnotatedString {
+                        withLink(LinkAnnotation.Url(BuildConfig.HOMEPAGE)) {
+                            append(BuildConfig.HOMEPAGE)
+                        }
+                    },
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

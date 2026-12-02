@@ -21,6 +21,18 @@ fun gitCommit(): String = runCatching {
     }.standardOutput.asText.get().trim()
 }.getOrDefault("")
 
+// The dpibreak package in Cargo.toml, for the About dialog.
+val cargoPackage: Map<*, *> = run {
+    val json = providers.exec {
+        workingDir = dpibreakDir.asFile
+        commandLine("cargo", "metadata", "--format-version=1", "--no-deps")
+    }.standardOutput.asText.get()
+    val packages = (groovy.json.JsonSlurper().parseText(json) as Map<*, *>)["packages"] as List<*>
+    packages.map { it as Map<*, *> }.first { it["name"] == "dpibreak" }
+}
+
+fun quote(s: Any?): String = "\"" + s.toString().replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 android {
     namespace = "com.dilluti0n.dpibreak"
     compileSdk {
@@ -37,6 +49,9 @@ android {
         // Release builds leave it empty, so they do not depend on the
         // state of the checkout; versionName already names the tag.
         buildConfigField("String", "GIT_COMMIT", "\"\"")
+        for (key in listOf("description", "homepage", "license")) {
+            buildConfigField("String", key.uppercase(), quote(cargoPackage[key]))
+        }
     }
 
     buildTypes {
