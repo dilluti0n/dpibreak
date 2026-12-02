@@ -11,6 +11,10 @@ Linux:
 Android:
 - Minimal viable app.
 
+Windows:
+- Service mode (`-d`) logs to the Application event log, with source
+  `dpibreak`. (#19)
+
 ### Changed
 Linux:
 - nftables: ClientHello forwarded through this host (e.g. a
