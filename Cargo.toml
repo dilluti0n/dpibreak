@@ -17,7 +17,7 @@
 
 [package]
 name = "dpibreak"
-version = "0.6.2"
+version = "0.7.0-rc1"
 authors = ["Dilluti0n <hskim@dilluti0n.com>"]
 edition = "2024"
 rust-version = "1.88"
