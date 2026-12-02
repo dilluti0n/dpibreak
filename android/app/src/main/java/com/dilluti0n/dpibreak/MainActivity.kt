@@ -8,6 +8,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -93,15 +97,25 @@ class MainActivity : ComponentActivity() {
 private fun App(dpibreak: Dpibreak, settings: Settings) {
     var screen by rememberSaveable { mutableStateOf(Screen.MAIN) }
 
-    when (screen) {
-        Screen.MAIN -> MainScreen(dpibreak, settings, onShowAbout = { screen = Screen.ABOUT })
-        Screen.ABOUT -> {
-            BackHandler { screen = Screen.MAIN }
-            AboutScreen(onShowLog = { screen = Screen.LOG }, onBack = { screen = Screen.MAIN })
-        }
-        Screen.LOG -> {
-            BackHandler { screen = Screen.ABOUT }
-            LogScreen(dpibreak.logFile, onBack = { screen = Screen.ABOUT })
+    // Slide in from the right going in, and back out to the right.
+    AnimatedContent(
+        targetState = screen,
+        transitionSpec = {
+            val forward = targetState > initialState
+            slideInHorizontally { if (forward) it else -it } togetherWith
+                slideOutHorizontally { if (forward) -it else it }
+        },
+    ) { shown ->
+        when (shown) {
+            Screen.MAIN -> MainScreen(dpibreak, settings, onShowAbout = { screen = Screen.ABOUT })
+            Screen.ABOUT -> {
+                BackHandler { screen = Screen.MAIN }
+                AboutScreen(onShowLog = { screen = Screen.LOG }, onBack = { screen = Screen.MAIN })
+            }
+            Screen.LOG -> {
+                BackHandler { screen = Screen.ABOUT }
+                LogScreen(dpibreak.logFile, onBack = { screen = Screen.ABOUT })
+            }
         }
     }
 }
