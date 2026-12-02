@@ -306,6 +306,10 @@ impl Opt {
                     usage();
                     platform::paexit(0);
                 }
+                Long("version") => {
+                    println!("{}", env!("CARGO_PKG_VERSION"));
+                    platform::paexit(0);
+                }
                 Short('d') | Short('D') | Long("daemon") => {
                     if arg == Short('D') && !warned_daemon_deprecated {
                         // FIXME(on release): remove this on v1.0.0
@@ -423,6 +427,7 @@ fn usage() {
     println!();
     println!("Options:");
     println!("  -h, --help                              Show this help");
+    println!("  --version                               Show version");
     println!(
         "  -d, --daemon                            Run as daemon. kill `pidof dpibreak` to stop"
     );
