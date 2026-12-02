@@ -15,12 +15,17 @@ on:
       - ".github/workflows/android.yml"
   pull_request:
     paths: *paths
+  # From release.yml, for the APK of the release.
+  workflow_call:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # For the latest tag.
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl
@@ -31,6 +36,42 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v6
-      - name: build
+
+      - name: Check app version against the latest tag
+        run: |
+          ver=$(sed -n 's/^dpibreakVersionName=//p' android/gradle.properties)
+          # Not a prerelease: sort -V puts 0.7.0 before 0.7.0-rc1.
+          tag=$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-*')
+          tag="${tag#v}"
+          [ "$(printf '%s\n' "$tag" "$ver" | sort -V | head -n1)" = "$tag" ] || {
+            echo "App version ($ver) is older than the latest tag ($tag)" >&2
+            exit 1
+          }
+          echo "OK: app version $ver, latest tag $tag"
+
+      # Left unsigned: scripts/sign.sh rebuilds it to check, and signs it.
+      - name: Build unsigned APK
         working-directory: android
-        run: ./gradlew assembleDebug
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Collect APK and buildinfo
+        run: |
+          ver=$(sed -n 's/^dpibreakVersionName=//p' android/gradle.properties)
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk \
+            "dist/dpibreak-$ver-unsigned.apk"
+          {
+            echo "Commit:       $(git rev-parse HEAD)"
+            echo "Rustc:        $(rustc --version)"
+            echo "Java:         $(java -version 2>&1 | head -n1)"
+            echo "Host:         $(uname -srvmo)"
+          } > "dist/dpibreak-$ver-android.buildinfo"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-dist
+          path: |
+            dist/*.apk
+            dist/*.buildinfo
+          if-no-files-found: error
+          retention-days: 7
