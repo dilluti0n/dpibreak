@@ -42,6 +42,10 @@ pub const HELP_FLAGS: &[(&str, &str)] = &[
     ),
     ("-a", "like --fake-ttl, with the hop count per server"),
     ("--no-rules", "add no firewall rules; you manage nfqueue"),
+    (
+        "--mark 0x40000000",
+        "mark injected packets (match your firewall rules)",
+    ),
 ];
 
 /// Handle the modes that never open a window. Returns the exit code

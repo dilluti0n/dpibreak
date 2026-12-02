@@ -249,9 +249,9 @@ fn service_binary_version(info: &ServiceInfo) -> Option<String> {
     let path = PathBuf::from(exe);
     let metadata = std::fs::metadata(&path).ok()?;
     let modified = metadata.modified().ok();
-    let mut key = path.to_string_lossy().into_owned();
+    let key = path.to_string_lossy().into_owned();
     #[cfg(windows)]
-    key.make_ascii_lowercase();
+    let key = key.to_ascii_lowercase();
 
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     {
