@@ -9,6 +9,8 @@
 #[cfg(windows)]
 mod gpg;
 #[cfg(windows)]
+mod service;
+#[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod unelevate;
@@ -17,9 +19,13 @@ mod update;
 
 fn main() {
     #[cfg(windows)]
-    if std::env::args_os().nth(1).is_some_and(|a| a == "/update") {
-        tray::update();
-    } else {
-        tray::run();
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|a| a.to_str())
+    {
+        Some("/update") => tray::update(),
+        Some("/off") => std::process::exit(tray::off()),
+        _ => tray::run(),
     }
 }
