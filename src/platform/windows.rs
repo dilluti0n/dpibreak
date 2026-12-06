@@ -16,12 +16,12 @@
 // along with DPIBreak. If not, see <https://www.gnu.org/licenses/>.
 
 mod gpg;
+pub mod service;
 pub mod update;
 
-use super::paexit;
 use crate::{opt, pkt};
-use anyhow::Result;
-use log::{debug, error, info, warn};
+use anyhow::{Context, Result};
+use log::{debug, info, warn};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread;
 use windivert::prelude::{WinDivertError, WinDivertRecvError, WinDivertShutdownMode};
@@ -41,10 +41,13 @@ pub fn pause() {
 static RECV_HANDLES: LazyLock<Mutex<Vec<Arc<WinDivert<NetworkLayer>>>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
-fn open_recv_handle(filter: &str, flags: prelude::WinDivertFlags) -> Arc<WinDivert<NetworkLayer>> {
-    let h = Arc::new(open_handle(filter, flags));
+fn open_recv_handle(
+    filter: &str,
+    flags: prelude::WinDivertFlags,
+) -> Result<Arc<WinDivert<NetworkLayer>>> {
+    let h = Arc::new(open_handle(filter, flags)?);
     RECV_HANDLES.lock().expect("mutex poisoned").push(h.clone());
-    h
+    Ok(h)
 }
 
 fn shutdown_all() {
@@ -69,27 +72,18 @@ fn cleanup_all() {
     }
 }
 
-fn open_handle(filter: &str, flags: prelude::WinDivertFlags) -> WinDivert<NetworkLayer> {
-    use windivert::*;
-
-    match WinDivert::network(filter, 0, flags) {
-        Ok(h) => {
-            info!("windivert: open filter {filter}");
-            h
-        }
-        Err(e) => {
-            error!("windivert: cannot open {filter}: {e}");
-            paexit(1);
-        }
-    }
+fn open_handle(filter: &str, flags: prelude::WinDivertFlags) -> Result<WinDivert<NetworkLayer>> {
+    let h = WinDivert::network(filter, 0, flags)
+        .with_context(|| format!("windivert: cannot open {filter}"))?;
+    info!("windivert: open filter {filter}");
+    Ok(h)
 }
 
 pub fn bootstrap() -> Result<()> {
-    if opt::daemon() {
-        service_main();
+    // A service gets CTRL_LOGOFF_EVENT whenever a user logs off.
+    if !opt::daemon() {
+        install_ctrl_handler();
     }
-
-    install_ctrl_handler();
 
     Ok(())
 }
@@ -97,10 +91,7 @@ pub fn bootstrap() -> Result<()> {
 static SEND_HANDLE: OnceLock<Mutex<WinDivert<NetworkLayer>>> = OnceLock::new();
 
 fn send_handle() -> &'static Mutex<WinDivert<NetworkLayer>> {
-    SEND_HANDLE.get_or_init(|| {
-        let flags = prelude::WinDivertFlags::new().set_send_only();
-        Mutex::new(open_handle("false", flags))
-    })
+    SEND_HANDLE.get().expect("send handle not open")
 }
 
 fn close_send_handle() {
@@ -229,13 +220,16 @@ fn touch_windivert() {
 pub fn run() -> Result<()> {
     touch_windivert();
 
+    let flags = prelude::WinDivertFlags::new().set_send_only();
+    _ = SEND_HANDLE.set(Mutex::new(open_handle("false", flags)?));
+
     let mut buf = Vec::<u8>::with_capacity(super::PACKET_SIZE_CAP);
 
     let sniff_thread = if opt::fake_autottl() {
         let handle = open_recv_handle(
             "!outbound and tcp and tcp.SrcPort == 443 and tcp.Syn and tcp.Ack",
             prelude::WinDivertFlags::new().set_sniff(),
-        );
+        )?;
         Some(thread::spawn(move || {
             recv_loop!(handle, pkt => pkt::put_hop(&pkt.data));
         }))
@@ -252,8 +246,9 @@ pub fn run() -> Result<()> {
             "and tcp.Payload[5] == 1 and !impostor"
         ),
         prelude::WinDivertFlags::new(),
-    );
+    )?;
 
+    service::set_running();
     crate::splash!("{}", super::MESSAGE_AT_RUN);
 
     recv_loop!(divert, pkt => {
@@ -278,37 +273,6 @@ pub fn run() -> Result<()> {
     }
 
     Ok(())
-}
-
-fn service_run() {
-    use std::process::exit;
-
-    if run().is_err() {
-        exit(1);
-    }
-    exit(0);
-}
-
-fn service_main() {
-    use windows_services::Command;
-
-    match windows_services::Service::new()
-        .can_stop()
-        .run(|_, command| match command {
-            Command::Start => {
-                std::thread::spawn(service_run);
-            }
-            Command::Stop => {
-                shutdown_all();
-            }
-            _ => {}
-        }) {
-        Ok(_) => {}
-        Err(e) => {
-            println!("{e}");
-            paexit(1);
-        }
-    };
 }
 
 pub fn local_time() -> (i32, u8, u8, u8, u8, u8) {

@@ -53,6 +53,10 @@ fn main_1() -> Result<()> {
     platform::bootstrap()?;
     info!("{PROJECT_NAME} v{PKG_VERSION}");
     initialized.log();
+    #[cfg(windows)]
+    if opt::daemon() {
+        return platform::windows::service::run();
+    }
     platform::run()?;
 
     Ok(())
