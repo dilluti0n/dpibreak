@@ -11,6 +11,13 @@ Linux:
 Android:
 - Minimal viable app.
 
+Windows:
+- Installer (`dpibreak-*-x86_64-pc-windows-msvc-setup.exe`). It adds
+  DPIBreak to the PATH, and can register the Windows service to start
+  at boot.
+- `--update` to update an installed copy to the latest release. The
+  release is checked against its GPG signature.
+
 ### Changed
 Linux:
 - nftables: ClientHello forwarded through this host (e.g. a
@@ -19,6 +26,9 @@ Linux:
 - Injected packets keep the firewall mark of the packet they replace,
   with `0x40000000` ORed in, instead of a fixed `0xd001`. Policy
   routing by mark, as on Android, now applies to them too.
+
+Windows:
+- winget installs the installer instead of the portable zip.
 
 ## [DPIBreak v0.6.2] - 2026-07-15
 ### Changed

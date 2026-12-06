@@ -100,7 +100,7 @@ jobs:
         run: |
           {
             echo "## Downloads"
-            for f in upload/*.{tar.gz,zip}; do
+            for f in upload/*.{tar.gz,zip} upload/*-setup.exe; do
               [ -e "$f" ] || continue
               base=$(basename "$f")
               echo "- [$base](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$base)"
@@ -147,6 +147,7 @@ jobs:
           files: |
             upload/*.tar.gz
             upload/*.zip
+            upload/*-setup.exe
             upload/*-unsigned.apk
             sha256sum.txt
         env:

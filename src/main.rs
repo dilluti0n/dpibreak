@@ -42,6 +42,13 @@ fn main_1() -> Result<()> {
     let initialized = opt.set_opt()?;
     pkt::fake::init();
     log::set_level(opt::log_level());
+    #[cfg(windows)]
+    if opt::update() {
+        if !platform::windows::update::run()? {
+            platform::paexit(0);
+        }
+        return Ok(());
+    }
     splash_banner();
     platform::bootstrap()?;
     info!("{PROJECT_NAME} v{PKG_VERSION}");
