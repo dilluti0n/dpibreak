@@ -17,7 +17,7 @@
 
 [package]
 name = "dpibreak"
-version = "0.7.0-rc1"
+version.workspace = true
 authors = ["Dilluti0n <hskim@dilluti0n.com>"]
 edition = "2024"
 rust-version = "1.88"
@@ -30,6 +30,9 @@ readme = "README.md"
 
 [workspace]
 members = ["crates/windivert/"]
+
+[workspace.package]
+version = "0.7.0-rc1"
 
 [dependencies]
 anyhow = "1"
