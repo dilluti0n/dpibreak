@@ -25,6 +25,9 @@ Linux:
   with `0x40000000` ORed in, instead of a fixed `0xd001`. Policy
   routing by mark, as on Android, now applies to them too.
 
+Windows:
+- winget installs the installer instead of the portable zip.
+
 ## [DPIBreak v0.6.2] - 2026-07-15
 ### Changed
 Linux:
