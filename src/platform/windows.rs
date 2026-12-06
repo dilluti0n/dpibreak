@@ -20,12 +20,15 @@ pub mod service;
 pub mod update;
 
 use crate::{opt, pkt};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use log::{debug, info, warn};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread;
 use windivert::prelude::{WinDivertError, WinDivertRecvError, WinDivertShutdownMode};
 use windivert::{WinDivert, layer::NetworkLayer, prelude};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::core::w;
 
 pub fn pause() {
     println!("Press any key to exit...");
@@ -208,7 +211,31 @@ fn touch_windivert() {
     }
 }
 
+/// Holds `Global\DPIBreak` until dropped.
+struct Instance(HANDLE);
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Make sure no other DPIBreak runs, such as the service and another in
+/// a console, which would both divert the same packets.
+fn lock_instance() -> Result<Instance> {
+    let mutex = unsafe { CreateMutexW(None, false, w!("Global\\DPIBreak")) }
+        .context("cannot create the instance mutex")?;
+    let instance = Instance(mutex);
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        bail!("DPIBreak is already running");
+    }
+    Ok(instance)
+}
+
 pub fn run() -> Result<()> {
+    // Released when run() returns, before the service reports STOPPED,
+    // so that it can be started again at once.
+    let _instance = lock_instance()?;
     touch_windivert();
 
     let flags = prelude::WinDivertFlags::new().set_send_only();
