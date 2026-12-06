@@ -13,6 +13,8 @@ details. To produce the release zip/tarball locally:
 
 Windows: `.\build.ps1` (fetches WinDivert with
 [scripts/fetch-windivert.ps1](scripts/fetch-windivert.ps1) if missing).
+It also builds the installer if [Inno Setup](https://jrsoftware.org/isinfo.php)
+is installed.
 
 Linux:
 

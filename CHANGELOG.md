@@ -11,6 +11,11 @@ Linux:
 Android:
 - Minimal viable app.
 
+Windows:
+- Installer (`dpibreak-*-x86_64-pc-windows-msvc-setup.exe`). It adds
+  DPIBreak to the PATH, and can register the Windows service to start
+  at boot.
+
 ### Changed
 Linux:
 - nftables: ClientHello forwarded through this host (e.g. a

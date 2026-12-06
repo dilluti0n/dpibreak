@@ -8,9 +8,11 @@ $BuildTarget = "x86_64-pc-windows-msvc"
 $ReleaseDir = Join-Path $PSScriptRoot "target" $BuildTarget "release"
 $WinDivertDir = Join-Path $PSScriptRoot "WinDivert-2.2.2-A" "x64"
 
-$ProjectVersion = (cargo metadata --format-version=1 --no-deps | ConvertFrom-Json).packages `
-    | Where-Object { $_.name -eq $ProgramName } `
-    | Select-Object -ExpandProperty version
+$Package = (cargo metadata --format-version=1 --no-deps | ConvertFrom-Json).packages `
+    | Where-Object { $_.name -eq $ProgramName }
+$ProjectVersion = $Package.version
+$ProjectHomepage = $Package.homepage
+$ProjectDescription = $Package.description
 $SourceDateEpoch = git log -1 --format=%ct
 
 $DistDir = Join-Path $PSScriptRoot "dist"
@@ -77,6 +79,29 @@ Compress-Archive -Path $DistName -DestinationPath $ZipBallPath -Force
 Pop-Location
 
 Write-Sha256 $ZipBallPath
+
+$Iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+if (-not $Iscc) {
+    $Iscc = @("Inno Setup 7", "Inno Setup 6") `
+        | ForEach-Object { $d = $_; $env:ProgramFiles, ${env:ProgramFiles(x86)} `
+            | ForEach-Object { Join-Path $_ $d "ISCC.exe" } } `
+        | Where-Object { Test-Path $_ } `
+        | Select-Object -First 1
+}
+if ($Iscc) {
+    & $Iscc /Q "/DAppVersion=$ProjectVersion" "/DAppURL=$ProjectHomepage" `
+        "/DAppDescription=$ProjectDescription" "/DDistDir=$DistPath" `
+        (Join-Path $PSScriptRoot "res" "dpibreak.iss")
+    if ($LASTEXITCODE -ne 0) {
+        throw "ISCC failed with exit code $LASTEXITCODE"
+    }
+
+    $SetupPath = Join-Path $DistDir "$($Archive)-setup.exe"
+    Write-Sha256 $SetupPath
+    Write-Host "Created $SetupPath"
+} else {
+    Write-Warning "Inno Setup not found, skipping the installer"
+}
 
 $gitCommit = git rev-parse HEAD
 $rustcVersion = rustc --version
