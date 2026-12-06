@@ -59,6 +59,10 @@ Source: "{#DistDir}\COPYING.txt"; DestDir: "{app}"
 Name: "{group}\DPIBreak"; Filename: "{app}\dpibreak.exe"
 Name: "{autodesktop}\DPIBreak"; Filename: "{app}\dpibreak.exe"; Tasks: desktopicon
 
+[UninstallDelete]
+; Made by dpibreak --update.
+Type: filesandordirs; Name: "{app}\update"
+
 [Run]
 ; Fails if the service is already there; it is kept with its options.
 Filename: "{sys}\sc.exe"; \

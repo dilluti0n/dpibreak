@@ -1,7 +1,8 @@
 #!/bin/bash
 
 REPO="dilluti0n/dpibreak"
-EMAIL="hskim@dilluti0n.com"
+# The signing subkey that src/platform/windows/gpg.rs checks.
+GPG_KEY="D94F9BFF67274BCE956B98428B37689AEB8B1DB2!"
 FILE="sha256sum.txt"
 SIG_FILE="$FILE.sig"
 KEY_ALIAS="dpibreak"
@@ -70,8 +71,8 @@ cmp -s "$built" "$UNSIGNED" || {
 "$APKSIGNER" verify "$APK" || die "Fail to verify $APK"
 sha256sum "$APK" >> "$FILE"
 
-gpg --local-user "$EMAIL" --output "$SIG_FILE" --detach-sign "$FILE" \
-    || die "Fail to sign with $EMAIL"
+gpg --local-user "$GPG_KEY" --output "$SIG_FILE" --detach-sign "$FILE" \
+    || die "Fail to sign with $GPG_KEY"
 gh release upload "$TAG" -R "$REPO" --clobber "$APK" "$FILE" "$SIG_FILE" \
     || die "Fail to upload to $TAG"
 gh release delete-asset "$TAG" "$UNSIGNED" -R "$REPO" -y

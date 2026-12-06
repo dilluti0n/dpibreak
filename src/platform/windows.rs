@@ -15,6 +15,9 @@
 // You should have received a copy of the GNU General Public License
 // along with DPIBreak. If not, see <https://www.gnu.org/licenses/>.
 
+mod gpg;
+pub mod update;
+
 use super::paexit;
 use crate::{opt, pkt};
 use anyhow::Result;
