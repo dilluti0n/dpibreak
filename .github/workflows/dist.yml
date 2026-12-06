@@ -53,11 +53,14 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build zip
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build zip and installer
         shell: pwsh
         run: ./build.ps1
 
-      - name: Check zip
+      - name: Check zip and installer
         shell: pwsh
         run: |
           $ver = (cargo metadata --format-version=1 --no-deps | ConvertFrom-Json).packages `
@@ -74,12 +77,17 @@ jobs:
                   throw "${zipPath}: missing dpibreak-$ver/$f"
               }
           }
+          $setupPath = "dist/dpibreak-$ver-x86_64-pc-windows-msvc-setup.exe"
+          if (-not (Test-Path $setupPath)) {
+              throw "missing $setupPath"
+          }
 
       - uses: actions/upload-artifact@v7
         with:
           name: windows-dist
           path: |
             dist/*.zip
+            dist/*-setup.exe
             dist/*.buildinfo
             dist/*.sha256
           if-no-files-found: error
