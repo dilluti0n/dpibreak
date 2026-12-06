@@ -19,8 +19,14 @@ $Archive = "$($ProgramName)-$($ProjectVersion)-$($BuildTarget)"
 $DistPath = Join-Path $DistDir $DistName
 $ManualUrl = "https://git.dilluti0n.com/dpibreak.git/about/dpibreak.1?h=v$($ProjectVersion)%5E%7Bcommit%7D"
 $ZipBallPath = Join-Path $DistDir "$($Archive).zip"
-$Sha256Path = "$($ZipBallPath).sha256"
 $BuildInfoPath = Join-Path $DistDir "$($Archive).buildinfo"
+
+# Write <Path>.sha256 with LF, not the CRLF of Set-Content, which
+# busybox sha256sum and shasum cannot check.
+function Write-Sha256($Path) {
+    $hash = (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToLower()
+    [IO.File]::WriteAllText("$Path.sha256", "$hash *$(Split-Path -Leaf $Path)`n")
+}
 
 $DistElems = @(
     (Join-Path $ReleaseDir "$($ProgramName).exe"),
@@ -70,8 +76,7 @@ Push-Location -Path $DistDir
 Compress-Archive -Path $DistName -DestinationPath $ZipBallPath -Force
 Pop-Location
 
-$fileHash = Get-FileHash -Algorithm SHA256 -Path $ZipBallPath
-"$($fileHash.Hash.ToLower()) `*$($ZipBallPath | Split-Path -Leaf)" | Set-Content -Path $Sha256Path
+Write-Sha256 $ZipBallPath
 
 $gitCommit = git rev-parse HEAD
 $rustcVersion = rustc --version
