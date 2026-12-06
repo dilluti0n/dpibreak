@@ -52,7 +52,7 @@ jobs:
         run: |
           # test binaries link WinDivert.dll dynamically
           $env:PATH = "$env:GITHUB_WORKSPACE\WinDivert-2.2.2-A\x64;$env:PATH"
-          cargo test --locked
+          cargo test --locked -p dpibreak -p dpibreak-tray
 
   dist:
     uses: ./.github/workflows/dist.yml

@@ -230,6 +230,7 @@ dependencies = [
 name = "dpibreak-tray"
 version = "0.7.0-rc1"
 dependencies = [
+ "anyhow",
  "windows 0.62.2",
  "winres",
 ]

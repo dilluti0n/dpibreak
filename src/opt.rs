@@ -274,8 +274,6 @@ options! {
     copy no_rules: bool = false;
     #[cfg(target_os = "linux")]
     copy mark: Mark = Mark(0x4000_0000);
-    #[cfg(windows)]
-    copy update: bool = false;
     ref segment_order: SegmentOrder = SegmentOrder::new("0,1").expect("default is valid");
 }
 
@@ -393,11 +391,6 @@ impl Opt {
                     opt.mark = take_value(&mut parser, &name)?;
                 }
 
-                #[cfg(windows)]
-                Long("update") => {
-                    opt.update = true;
-                }
-
                 _ => {
                     return Err(arg.unexpected().into());
                 }
@@ -459,10 +452,6 @@ fn usage() {
         d.log_level
     );
     println!("  --no-splash                             Do not print splash messages on startup");
-    #[cfg(windows)]
-    println!(
-        "  --update                                Update the installed DPIBreak to the latest release"
-    );
     println!();
     println!("  --fake                                  Enable fake clienthello injection");
     println!(

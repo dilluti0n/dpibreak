@@ -9,6 +9,7 @@
 //! icon as it is until they end. While there is no service, the icon
 //! shows it as stopped, and the tray waits for the SCM to create one.
 
+use crate::update;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -18,7 +19,7 @@ use windows::Win32::System::Services::*;
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, PWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 const SERVICE: PCWSTR = w!("dpibreak");
 /// Resource ids of the icons; see build.rs.
@@ -28,6 +29,15 @@ const ICON_OFF: u16 = 2;
 const WM_SERVICE: u32 = WM_APP + 1;
 /// Posted by the callback for the SCM, when a service is created.
 const WM_SCM: u32 = WM_APP + 2;
+/// Sent by the shell on input to the icon.
+const WM_TRAY: u32 = WM_APP + 3;
+/// Posted when a check for an update ends, with a [`Checked`] in
+/// lParam.
+const WM_UPDATE: u32 = WM_APP + 4;
+
+const ID_UPDATE: usize = 1;
+
+type Checked = anyhow::Result<Option<update::Setup>>;
 
 /// Sent to all top-level windows when Explorer (re)starts. Unset if it
 /// cannot be registered, as it would be 0, which is WM_NULL.
@@ -45,6 +55,8 @@ struct Tray {
     /// Whether scm_notify is pending.
     scm_armed: bool,
     running: bool,
+    /// Whether a check for an update is under way.
+    checking: bool,
     on: HICON,
     off: HICON,
 }
@@ -64,7 +76,8 @@ fn notify_icon(t: &Tray, message: NOTIFY_ICON_MESSAGE, tip: &str) {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: t.hwnd,
         uID: 1,
-        uFlags: NIF_ICON | NIF_TIP,
+        uFlags: NIF_ICON | NIF_TIP | NIF_SHOWTIP | NIF_MESSAGE,
+        uCallbackMessage: WM_TRAY,
         hIcon: if t.running { t.on } else { t.off },
         ..Default::default()
     };
@@ -91,6 +104,15 @@ fn show(t: &Tray) {
 /// name, so add it with the name and then show the state.
 fn add(t: &Tray) {
     notify_icon(t, NIM_ADD, "DPIBreak");
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: t.hwnd,
+        uID: 1,
+        ..Default::default()
+    };
+    // For WM_CONTEXTMENU, which the keyboard opens too.
+    data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+    _ = unsafe { Shell_NotifyIconW(NIM_SETVERSION, &data) };
     show(t);
 }
 
@@ -268,9 +290,130 @@ fn on_scm(t: &mut Tray) -> bool {
 }
 
 /// Run `f` on the tray, unless the window is not set up yet or is
-/// being destroyed.
+/// being destroyed. Not across a modal loop, such as of a menu or a
+/// message box, which calls wndproc again.
 fn with_tray<R>(f: impl FnOnce(&mut Tray) -> R) -> Option<R> {
     TRAY.with_borrow_mut(|t| t.as_mut().map(f))
+}
+
+fn message(hwnd: Option<HWND>, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    unsafe { MessageBoxW(hwnd, &HSTRING::from(text), w!("DPIBreak"), style) }
+}
+
+fn menu(hwnd: HWND, x: i32, y: i32) {
+    let Some(checking) = with_tray(|t| t.checking) else {
+        return;
+    };
+    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
+        return;
+    };
+    let (flags, label) = if checking {
+        (MF_STRING | MF_GRAYED, w!("Checking for updates..."))
+    } else {
+        (MF_STRING, w!("Check for updates"))
+    };
+    _ = unsafe { AppendMenuW(menu, flags, ID_UPDATE, label) };
+
+    // So that the menu closes when clicked away from.
+    _ = unsafe { SetForegroundWindow(hwnd) };
+    let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
+    let id = unsafe { TrackPopupMenuEx(menu, flags.0, x, y, hwnd, None) };
+    _ = unsafe { PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
+    _ = unsafe { DestroyMenu(menu) };
+
+    if id.0 as usize == ID_UPDATE && with_tray(|t| t.checking = true).is_some() {
+        check(hwnd);
+    }
+}
+
+/// Check for an update on another thread, which posts WM_UPDATE.
+fn check(hwnd: HWND) {
+    let hwnd = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let checked = Box::into_raw(Box::new(update::check()));
+        let posted = unsafe {
+            PostMessageW(
+                Some(HWND(hwnd as *mut c_void)),
+                WM_UPDATE,
+                WPARAM(0),
+                LPARAM(checked as isize),
+            )
+        };
+        if posted.is_err() {
+            drop(unsafe { Box::from_raw(checked) });
+        }
+    });
+}
+
+fn on_update(hwnd: HWND, checked: Checked) {
+    with_tray(|t| t.checking = false);
+    match checked {
+        Err(e) => {
+            let text = format!("Cannot check for updates:\n\n{e:#}");
+            message(Some(hwnd), &text, MB_ICONWARNING);
+        }
+        Ok(None) => {
+            let text = format!("DPIBreak v{} is up to date.", update::OURS);
+            message(Some(hwnd), &text, MB_ICONINFORMATION);
+        }
+        Ok(Some(setup)) => {
+            let text = format!(
+                "DPIBreak v{} is available; this is v{}.\n\nUpdate now?",
+                setup.version,
+                update::OURS
+            );
+            if message(Some(hwnd), &text, MB_ICONQUESTION | MB_YESNO) == IDYES
+                && let Err(e) = elevate(hwnd)
+            {
+                message(
+                    Some(hwnd),
+                    &format!("Cannot update:\n\n{e:#}"),
+                    MB_ICONWARNING,
+                );
+            }
+        }
+    }
+}
+
+/// Run this program elevated with `/update`. Ok also if the user
+/// declines.
+fn elevate(hwnd: HWND) -> anyhow::Result<()> {
+    let exe = HSTRING::from(std::env::current_exe()?.as_os_str());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        hwnd,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(exe.as_ptr()),
+        lpParameters: w!("/update"),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    match unsafe { ShellExecuteExW(&mut info) } {
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(()),
+        r => Ok(r?),
+    }
+}
+
+/// Update with `/update`, elevated: check again, and start the
+/// installer if there is a newer release.
+pub fn update() {
+    let updated = update::check().and_then(|setup| {
+        let Some(setup) = setup else {
+            return Ok(false);
+        };
+        update::install(&setup)?;
+        Ok(true)
+    });
+    match updated {
+        Ok(true) => {}
+        Ok(false) => {
+            let text = format!("DPIBreak v{} is up to date.", update::OURS);
+            message(None, &text, MB_ICONINFORMATION);
+        }
+        Err(e) => {
+            message(None, &format!("Cannot update:\n\n{e:#}"), MB_ICONWARNING);
+        }
+    }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -284,6 +427,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if with_tray(handle) == Some(false) {
                 _ = unsafe { DestroyWindow(hwnd) };
             }
+        }
+        WM_TRAY => {
+            let event = (lparam.0 & 0xffff) as u32;
+            if matches!(event, WM_CONTEXTMENU | NIN_SELECT) || event == NIN_SELECT | NINF_KEY {
+                // The anchor point, in screen coordinates.
+                let x = (wparam.0 & 0xffff) as i16 as i32;
+                let y = ((wparam.0 >> 16) & 0xffff) as i16 as i32;
+                menu(hwnd, x, y);
+            }
+        }
+        WM_UPDATE => {
+            let checked = unsafe { Box::from_raw(lparam.0 as *mut Checked) };
+            on_update(hwnd, *checked);
         }
         // Let the Restart Manager of the installer close us.
         WM_QUERYENDSESSION => return LRESULT(1),
@@ -385,6 +541,7 @@ pub fn run() {
         scm_notify: Box::default(),
         scm_armed: false,
         running: false,
+        checking: false,
         on: load_icon(instance, ICON_ON),
         off: load_icon(instance, ICON_OFF),
     };
