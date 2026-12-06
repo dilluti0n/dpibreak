@@ -35,6 +35,7 @@ AppVersion={#AppVersion}
 AppPublisher=Dilluti0n
 AppPublisherURL={#AppURL}
 DefaultDirName={autopf}\DPIBreak
+DisableDirPage=yes
 DefaultGroupName=DPIBreak
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
