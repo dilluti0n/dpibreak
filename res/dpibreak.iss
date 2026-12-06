@@ -2,8 +2,9 @@
 ; SPDX-License-Identifier: GPL-3.0-or-later
 ;
 ; Inno Setup script for DPIBreak. build.ps1 compiles it with AppVersion,
-; AppURL and AppDescription from Cargo.toml, and DistDir, the unpacked
-; release directory it creates.
+; AppURL and AppDescription from Cargo.toml, DistDir, the unpacked
+; release directory it creates, and TrayExe, the dpibreak-tray.exe it
+; builds.
 
 #ifndef AppVersion
   #error Define AppVersion, e.g. /DAppVersion=0.7.0
@@ -17,9 +18,14 @@
 #ifndef DistDir
   #error Define DistDir, e.g. /DDistDir=..\dist\dpibreak-0.7.0
 #endif
+#ifndef TrayExe
+  #error Define TrayExe, e.g. /DTrayExe=..\target\release\dpibreak-tray.exe
+#endif
 
 #define ServName "dpibreak"
 #define ServArgs "-d"
+#define TrayName "dpibreak-tray.exe"
+#define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
 
 [Setup]
 ; Never change AppId: winget and upgrades find the installed copy by it.
@@ -44,20 +50,23 @@ SolidCompression=yes
 ChangesEnvironment=yes
 
 [Tasks]
-Name: desktopicon; Description: "Add desktop shortcut"; Flags: unchecked
 Name: service; Description: "Autostart at startup (Windows service)"; Flags: unchecked
 
 [Files]
 Source: "{#DistDir}\dpibreak.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DistDir}\WinDivert.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DistDir}\WinDivert64.sys"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#TrayExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DistDir}\README.md"; DestDir: "{app}"
 Source: "{#DistDir}\CHANGELOG.md"; DestDir: "{app}"
 Source: "{#DistDir}\COPYING.txt"; DestDir: "{app}"
 
 [Icons]
-Name: "{group}\DPIBreak"; Filename: "{app}\dpibreak.exe"
-Name: "{autodesktop}\DPIBreak"; Filename: "{app}\dpibreak.exe"; Tasks: desktopicon
+Name: "{group}\DPIBreak"; Filename: "{app}\{#TrayName}"
+
+[Registry]
+Root: HKLM; Subkey: "{#RunKey}"; ValueType: string; ValueName: "DPIBreak"; \
+    ValueData: """{app}\{#TrayName}"""; Flags: uninsdeletevalue
 
 [UninstallDelete]
 ; Made by dpibreak --update.
@@ -74,6 +83,8 @@ Filename: "{sys}\sc.exe"; \
 Filename: "{sys}\sc.exe"; Parameters: "start {#ServName}"; Flags: runhidden; Tasks: service
 Filename: "{sys}\sc.exe"; Parameters: "delete {#ServName}"; Flags: runhidden; \
     Tasks: not service; Check: ServIsOurs
+; Not postinstall, so that a silent install starts it too.
+Filename: "{app}\{#TrayName}"; Flags: nowait runasoriginaluser
 
 [Code]
 procedure RunHidden(const Exe, Params: String);
@@ -103,6 +114,16 @@ begin
   Result := Ours;
 end;
 
+{ Close dpibreak-tray in every session. taskkill without /F closes
+  its window, which takes the icon away, but only in this session;
+  /F ends the rest. }
+procedure CloseTray;
+begin
+  RunHidden('taskkill.exe', '/IM {#TrayName}');
+  Sleep(500);
+  RunHidden('taskkill.exe', '/F /IM {#TrayName}');
+end;
+
 { Stop our service and unload WinDivert so the files can be replaced.
   net stop waits for the service to stop; sc stop does not.
 
@@ -113,6 +134,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Ours: Boolean;
 begin
+  CloseTray;
   if ServExists(Ours) then begin
     if Ours or WizardIsTaskSelected('service') then
       RunHidden('net.exe', 'stop {#ServName}');
@@ -159,6 +181,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep <> usUninstall then
     exit;
+  CloseTray;
   if ServIsOurs then begin
     RunHidden('net.exe', 'stop {#ServName}');
     RunHidden('sc.exe', 'delete {#ServName}');
