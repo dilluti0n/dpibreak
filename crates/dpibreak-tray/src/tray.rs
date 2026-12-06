@@ -483,6 +483,9 @@ fn load_icon(instance: HINSTANCE, id: u16) -> HICON {
 }
 
 pub fn run() {
+    if crate::unelevate::restart() {
+        return;
+    }
     // One per session. The handle is left to close at exit.
     let mutex = unsafe { CreateMutexW(None, false, w!("Local\\DPIBreakTray")) };
     if mutex.is_err() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {

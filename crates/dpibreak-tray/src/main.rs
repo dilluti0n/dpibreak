@@ -11,6 +11,8 @@ mod gpg;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
+mod unelevate;
+#[cfg(windows)]
 mod update;
 
 fn main() {
