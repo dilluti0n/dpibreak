@@ -36,11 +36,30 @@ const WM_TRAY: u32 = WM_APP + 3;
 /// Posted when a check for an update ends, with a [`Checked`] in
 /// lParam.
 const WM_UPDATE: u32 = WM_APP + 4;
-/// Posted when `/off` ends, with its exit code in wParam.
-const WM_OFF: u32 = WM_APP + 5;
+/// Posted when a [`Job`] ends, with its exit code in wParam.
+const WM_DONE: u32 = WM_APP + 5;
 
-const ID_UPDATE: usize = 1;
-const ID_EXIT: usize = 2;
+const ID_TOGGLE: usize = 1;
+const ID_UPDATE: usize = 2;
+const ID_EXIT: usize = 3;
+
+/// What runs elevated.
+#[derive(Clone, Copy, PartialEq)]
+enum Job {
+    On,
+    Off,
+    /// Off, and exit if it is done.
+    Exit,
+}
+
+impl Job {
+    fn params(self) -> PCWSTR {
+        match self {
+            Job::On => w!("/on"),
+            Job::Off | Job::Exit => w!("/off"),
+        }
+    }
+}
 
 type Checked = anyhow::Result<Option<update::Setup>>;
 
@@ -62,8 +81,8 @@ struct Tray {
     running: bool,
     /// Whether a check for an update is under way.
     checking: bool,
-    /// Whether `/off` runs, to exit when it is done.
-    exiting: bool,
+    /// The job that runs elevated, if any.
+    job: Option<Job>,
     on: HICON,
     off: HICON,
 }
@@ -308,25 +327,33 @@ fn message(hwnd: Option<HWND>, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBO
 }
 
 fn menu(hwnd: HWND, x: i32, y: i32) {
-    let Some((checking, exiting)) = with_tray(|t| (t.checking, t.exiting)) else {
+    let Some((checking, job, ours, running)) =
+        with_tray(|t| (t.checking, t.job, service::ours(t.scm), t.running))
+    else {
         return;
     };
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
-    let (flags, label) = if checking {
-        (MF_STRING | MF_GRAYED, w!("Checking for updates..."))
+    let busy = |b: bool| if b { MF_STRING | MF_GRAYED } else { MF_STRING };
+
+    // Off is no service at all; a stopped one is turned on again.
+    let (label, toggle) = if ours.is_some() && running {
+        (w!("Turn off"), Job::Off)
     } else {
-        (MF_STRING, w!("Check for updates"))
+        (w!("Turn on"), Job::On)
     };
-    _ = unsafe { AppendMenuW(menu, flags, ID_UPDATE, label) };
+    // A service of another copy is left alone.
+    let flags = busy(job.is_some() || ours == Some(false));
+    _ = unsafe { AppendMenuW(menu, flags, ID_TOGGLE, label) };
     _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, None) };
-    let flags = if exiting {
-        MF_STRING | MF_GRAYED
+    let label = if checking {
+        w!("Checking for updates...")
     } else {
-        MF_STRING
+        w!("Check for updates")
     };
-    _ = unsafe { AppendMenuW(menu, flags, ID_EXIT, w!("Exit")) };
+    _ = unsafe { AppendMenuW(menu, busy(checking), ID_UPDATE, label) };
+    _ = unsafe { AppendMenuW(menu, busy(job.is_some()), ID_EXIT, w!("Exit")) };
 
     // So that the menu closes when clicked away from.
     _ = unsafe { SetForegroundWindow(hwnd) };
@@ -336,37 +363,38 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
     _ = unsafe { DestroyMenu(menu) };
 
     match id.0 as usize {
+        ID_TOGGLE => start(hwnd, toggle),
         ID_UPDATE if with_tray(|t| t.checking = true).is_some() => check(hwnd),
-        ID_EXIT => exit(hwnd),
+        // Off first, unless the service is not ours to turn off.
+        ID_EXIT if ours == Some(true) => start(hwnd, Job::Exit),
+        ID_EXIT => {
+            _ = unsafe { DestroyWindow(hwnd) };
+        }
         _ => {}
     }
 }
 
-/// Exit, after stopping and deleting the service if it is ours. A
-/// service of another copy is left alone.
-fn exit(hwnd: HWND) {
-    if with_tray(|t| service::ours(t.scm)).flatten() != Some(true) {
-        _ = unsafe { DestroyWindow(hwnd) };
+/// Run `job` elevated, unless another runs.
+fn start(hwnd: HWND, job: Job) {
+    let free = with_tray(|t| t.job.is_none() && t.job.replace(job).is_none());
+    if free != Some(true) {
         return;
     }
-    if with_tray(|t| std::mem::replace(&mut t.exiting, true)) != Some(false) {
-        return;
-    }
-    match elevate(hwnd, w!("/off")) {
-        Ok(Some(process)) => wait_off(hwnd, process),
+    match elevate(hwnd, job.params()) {
+        Ok(Some(process)) => wait_job(hwnd, process),
         Ok(None) => {
-            with_tray(|t| t.exiting = false);
+            with_tray(|t| t.job = None);
         }
         Err(e) => {
-            with_tray(|t| t.exiting = false);
-            let text = format!("Cannot turn off DPIBreak:\n\n{e:#}");
+            with_tray(|t| t.job = None);
+            let text = format!("Cannot run DPIBreak elevated:\n\n{e:#}");
             message(Some(hwnd), &text, MB_ICONWARNING);
         }
     }
 }
 
-/// Wait for `/off` on another thread, which posts WM_OFF.
-fn wait_off(hwnd: HWND, process: HANDLE) {
+/// Wait for a job on another thread, which posts WM_DONE.
+fn wait_job(hwnd: HWND, process: HANDLE) {
     let (hwnd, process) = (hwnd.0 as usize, process.0 as usize);
     std::thread::spawn(move || {
         let process = HANDLE(process as *mut c_void);
@@ -377,7 +405,7 @@ fn wait_off(hwnd: HWND, process: HANDLE) {
             _ = CloseHandle(process);
             _ = PostMessageW(
                 Some(HWND(hwnd as *mut c_void)),
-                WM_OFF,
+                WM_DONE,
                 WPARAM(code as usize),
                 LPARAM(0),
             );
@@ -385,13 +413,13 @@ fn wait_off(hwnd: HWND, process: HANDLE) {
     });
 }
 
-/// Turn off with `/off`, elevated. `/off` shows why it fails, and
-/// the tray stays then.
-pub fn off() -> i32 {
-    match service::off() {
+/// Run `job`, elevated with `/on` or `/off`, and return the exit
+/// code. It shows why it fails, as the tray does not.
+pub fn elevated(job: fn() -> anyhow::Result<()>, what: &str) -> i32 {
+    match job() {
         Ok(()) => 0,
         Err(e) => {
-            let text = format!("Cannot turn off DPIBreak:\n\n{e:#}");
+            let text = format!("Cannot {what} DPIBreak:\n\n{e:#}");
             message(None, &text, MB_ICONWARNING);
             1
         }
@@ -521,9 +549,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let checked = unsafe { Box::from_raw(lparam.0 as *mut Checked) };
             on_update(hwnd, *checked);
         }
-        WM_OFF => {
-            with_tray(|t| t.exiting = false);
-            if wparam.0 == 0 {
+        WM_DONE => {
+            let job = with_tray(|t| t.job.take()).flatten();
+            if job == Some(Job::Exit) && wparam.0 == 0 {
                 _ = unsafe { DestroyWindow(hwnd) };
             }
         }
@@ -631,7 +659,7 @@ pub fn run() {
         scm_armed: false,
         running: false,
         checking: false,
-        exiting: false,
+        job: None,
         on: load_icon(instance, ICON_ON),
         off: load_icon(instance, ICON_OFF),
     };

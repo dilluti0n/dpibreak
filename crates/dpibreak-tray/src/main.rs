@@ -25,7 +25,8 @@ fn main() {
         .and_then(|a| a.to_str())
     {
         Some("/update") => tray::update(),
-        Some("/off") => std::process::exit(tray::off()),
+        Some("/on") => std::process::exit(tray::elevated(service::on, "turn on")),
+        Some("/off") => std::process::exit(tray::elevated(service::off, "turn off")),
         _ => tray::run(),
     }
 }

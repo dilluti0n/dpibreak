@@ -1,19 +1,16 @@
 ; SPDX-FileCopyrightText: 2026 Dilluti0n <hskimse1@gmail.com>
 ; SPDX-License-Identifier: GPL-3.0-or-later
 ;
-; Inno Setup script for DPIBreak. build.ps1 compiles it with AppVersion,
-; AppURL and AppDescription from Cargo.toml, DistDir, the unpacked
-; release directory it creates, and TrayExe, the dpibreak-tray.exe it
-; builds.
+; Inno Setup script for DPIBreak. build.ps1 compiles it with AppVersion
+; and AppURL from Cargo.toml, DistDir, the unpacked release directory it
+; creates, and TrayExe, the dpibreak-tray.exe it builds. dpibreak-tray
+; sets up the service.
 
 #ifndef AppVersion
   #error Define AppVersion, e.g. /DAppVersion=0.7.0
 #endif
 #ifndef AppURL
   #error Define AppURL, e.g. /DAppURL=https://github.com/dilluti0n/dpibreak
-#endif
-#ifndef AppDescription
-  #error Define AppDescription, e.g. /DAppDescription="DPI circumvention"
 #endif
 #ifndef DistDir
   #error Define DistDir, e.g. /DDistDir=..\dist\dpibreak-0.7.0
@@ -23,7 +20,6 @@
 #endif
 
 #define ServName "dpibreak"
-#define ServArgs "-d"
 #define TrayName "dpibreak-tray.exe"
 #define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
 
@@ -50,9 +46,6 @@ SolidCompression=yes
 ; For the PATH, so that new shells find dpibreak.exe.
 ChangesEnvironment=yes
 
-[Tasks]
-Name: service; Description: "Autostart at startup (Windows service)"; Flags: unchecked
-
 [Files]
 Source: "{#DistDir}\dpibreak.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DistDir}\WinDivert.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -74,16 +67,9 @@ Root: HKLM; Subkey: "{#RunKey}"; ValueType: string; ValueName: "DPIBreak"; \
 Type: filesandordirs; Name: "{app}\update"
 
 [Run]
-; Fails if the service is already there; it is kept with its options.
-Filename: "{sys}\sc.exe"; \
-    Parameters: "create {#ServName} binPath= ""\""{app}\dpibreak.exe\"" {#ServArgs}"" start= auto"; \
-    Flags: runhidden; Tasks: service
-Filename: "{sys}\sc.exe"; \
-    Parameters: "description {#ServName} ""{#AppDescription}"""; \
-    Flags: runhidden; Tasks: service
-Filename: "{sys}\sc.exe"; Parameters: "start {#ServName}"; Flags: runhidden; Tasks: service
-Filename: "{sys}\sc.exe"; Parameters: "delete {#ServName}"; Flags: runhidden; \
-    Tasks: not service; Check: ServIsOurs
+; Start again the service that PrepareToInstall stopped.
+Filename: "{sys}\net.exe"; Parameters: "start {#ServName}"; Flags: runhidden; \
+    Check: ServIsOurs
 ; Not postinstall, so that a silent install starts it too.
 Filename: "{app}\{#TrayName}"; Flags: nowait runasoriginaluser
 
@@ -97,22 +83,14 @@ end;
 
 { service_install.bat of a portable copy makes a service of the same
   name that runs another dpibreak.exe. Leave such one alone. }
-function ServExists(var Ours: Boolean): Boolean;
+function ServIsOurs: Boolean;
 var
   ImagePath: String;
 begin
   Result := RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\{#ServName}',
-                                'ImagePath', ImagePath);
-  Ours := Result and (Pos(Lowercase(ExpandConstant('"{app}\dpibreak.exe"')),
-                          Lowercase(ImagePath)) = 1);
-end;
-
-function ServIsOurs: Boolean;
-var
-  Ours: Boolean;
-begin
-  ServExists(Ours);
-  Result := Ours;
+                                'ImagePath', ImagePath) and
+            (Pos(Lowercase(ExpandConstant('"{app}\dpibreak.exe"')),
+                 Lowercase(ImagePath)) = 1);
 end;
 
 { Close dpibreak-tray in every session. taskkill without /F closes
@@ -129,19 +107,12 @@ end;
   net stop waits for the service to stop; sc stop does not.
 
   Our service is kept, so that options added to it survive an upgrade,
-  unless the task is not selected; see the Run section. A service of a
-  portable copy is removed only if ours must take its place. }
+  and started again; see the Run section. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  Ours: Boolean;
 begin
   CloseTray;
-  if ServExists(Ours) then begin
-    if Ours or WizardIsTaskSelected('service') then
-      RunHidden('net.exe', 'stop {#ServName}');
-    if not Ours and WizardIsTaskSelected('service') then
-      RunHidden('sc.exe', 'delete {#ServName}');
-  end;
+  if ServIsOurs then
+    RunHidden('net.exe', 'stop {#ServName}');
   RunHidden('net.exe', 'stop windivert');
   Result := '';
 end;

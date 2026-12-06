@@ -4,16 +4,22 @@
 //! The dpibreak service, as far as the tray changes it.
 
 use anyhow::{Context, Result, bail, ensure};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::ERROR_SERVICE_NOT_ACTIVE;
+use windows::Win32::Foundation::{ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_NOT_ACTIVE};
 use windows::Win32::System::Services::*;
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 pub const SERVICE: PCWSTR = w!("dpibreak");
+/// As the installer makes the service; see res/dpibreak.iss.
+const ARGS: &str = "-d";
+/// The description of the dpibreak package; a test checks it against
+/// Cargo.toml.
+const DESCRIPTION: &str = "System-wide DPI circumvention with minimal configuration";
 /// The standard access right to delete an object.
 const DELETE: u32 = 0x0001_0000;
-/// How long to wait for the service to stop.
-const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long to wait for the service to start or stop.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A service handle, closed on drop.
 struct Handle(SC_HANDLE);
@@ -43,13 +49,16 @@ fn runs_ours(service: &Handle) -> Result<bool> {
     unsafe { QueryServiceConfigW(service.0, Some(config), needed, &mut needed) }
         .context("cannot read the config of the service")?;
     let path = unsafe { (*config).lpBinaryPathName.to_string() }?;
+    let ours = format!("\"{}\"", dpibreak_exe()?.display()).to_lowercase();
+    Ok(path.to_lowercase().starts_with(&ours))
+}
 
-    let exe = std::env::current_exe()?
+/// The dpibreak.exe next to this program.
+fn dpibreak_exe() -> Result<PathBuf> {
+    Ok(std::env::current_exe()?
         .parent()
         .context("dpibreak-tray.exe has no directory")?
-        .join("dpibreak.exe");
-    let ours = format!("\"{}\"", exe.display()).to_lowercase();
-    Ok(path.to_lowercase().starts_with(&ours))
+        .join("dpibreak.exe"))
 }
 
 /// Whether there is a dpibreak service, and the tray's own. None if
@@ -65,7 +74,88 @@ fn query(service: &Handle) -> Result<u32> {
     Ok(status.dwCurrentState.0)
 }
 
-/// Stop and delete the service. Run elevated, with `/off`.
+/// Wait for the service to leave `pending`, and return the state then.
+fn wait(service: &Handle, pending: SERVICE_STATUS_CURRENT_STATE) -> Result<u32> {
+    let start = Instant::now();
+    loop {
+        let state = query(service)?;
+        if state != pending.0 || start.elapsed() > TIMEOUT {
+            return Ok(state);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Make the service as the installer does, starting at boot.
+fn create(scm: SC_HANDLE, access: u32) -> Result<Handle> {
+    let path = HSTRING::from(format!("\"{}\" {ARGS}", dpibreak_exe()?.display()));
+    let service = unsafe {
+        CreateServiceW(
+            scm,
+            SERVICE,
+            SERVICE,
+            access | SERVICE_CHANGE_CONFIG,
+            SERVICE_WIN32_OWN_PROCESS,
+            SERVICE_AUTO_START,
+            SERVICE_ERROR_NORMAL,
+            &path,
+            PCWSTR::null(),
+            None,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+        )
+    }
+    .context("cannot create the service")?;
+    let service = Handle(service);
+    let mut text: Vec<u16> = DESCRIPTION.encode_utf16().chain([0]).collect();
+    let description = SERVICE_DESCRIPTIONW {
+        lpDescription: PWSTR(text.as_mut_ptr()),
+    };
+    // Only a description; the service works without it.
+    _ = unsafe {
+        ChangeServiceConfig2W(
+            service.0,
+            SERVICE_CONFIG_DESCRIPTION,
+            Some((&raw const description).cast()),
+        )
+    };
+    Ok(service)
+}
+
+/// Make the service if there is none, and start it. Run elevated, with
+/// `/on`.
+pub fn on() -> Result<()> {
+    let scm = unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE) }
+        .context("cannot open the service control manager")?;
+    let scm = Handle(scm);
+    let access = SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START;
+    let service = match open(scm.0, access) {
+        Some(service) => {
+            ensure!(
+                runs_ours(&service)?,
+                "the dpibreak service runs another copy of DPIBreak; leaving it alone"
+            );
+            service
+        }
+        None => create(scm.0, access)?,
+    };
+
+    match unsafe { StartServiceW(service.0, None) } {
+        Err(e) if e.code() != ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => {
+            return Err(e).context("cannot start the service");
+        }
+        _ => {}
+    }
+    ensure!(
+        wait(&service, SERVICE_START_PENDING)? == SERVICE_RUNNING.0,
+        "the service did not start"
+    );
+    Ok(())
+}
+
+/// Stop and delete the service. Run elevated, with `/off`. Deleting
+/// alone would leave it running until it stops.
 pub fn off() -> Result<()> {
     let scm = unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT) }
         .context("cannot open the service control manager")?;
@@ -86,13 +176,19 @@ pub fn off() -> Result<()> {
         }
         _ => {}
     }
-    let start = Instant::now();
-    while query(&service)? != SERVICE_STOPPED.0 {
-        if start.elapsed() > STOP_TIMEOUT {
-            bail!("the service did not stop");
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    if wait(&service, SERVICE_STOP_PENDING)? != SERVICE_STOPPED.0 {
+        bail!("the service did not stop");
     }
 
     unsafe { DeleteService(service.0) }.context("cannot delete the service")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn description() {
+        let toml = include_str!("../../../Cargo.toml");
+        let line = format!("description = \"{}\"", super::DESCRIPTION);
+        assert!(toml.lines().any(|l| l == line), "{line} not in Cargo.toml");
+    }
 }
