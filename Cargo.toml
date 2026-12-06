@@ -29,7 +29,7 @@ homepage = "https://github.com/dilluti0n/dpibreak"
 readme = "README.md"
 
 [workspace]
-members = ["crates/windivert/"]
+members = ["crates/windivert/", "crates/dpibreak-tray/"]
 
 [workspace.package]
 version = "0.7.0-rc1"
