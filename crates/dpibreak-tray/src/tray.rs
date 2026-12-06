@@ -9,6 +9,7 @@
 //! icon as it is until they end. While there is no service, the icon
 //! shows it as stopped, and the tray waits for the SCM to create one.
 
+use crate::service::{self, SERVICE};
 use crate::update;
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -16,12 +17,13 @@ use std::sync::OnceLock;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Services::*;
-use windows::Win32::System::Threading::{CreateMutexW, INFINITE};
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetExitCodeProcess, INFINITE, WaitForSingleObject,
+};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-const SERVICE: PCWSTR = w!("dpibreak");
 /// Resource ids of the icons; see build.rs.
 const ICON_ON: u16 = 1;
 const ICON_OFF: u16 = 2;
@@ -34,8 +36,11 @@ const WM_TRAY: u32 = WM_APP + 3;
 /// Posted when a check for an update ends, with a [`Checked`] in
 /// lParam.
 const WM_UPDATE: u32 = WM_APP + 4;
+/// Posted when `/off` ends, with its exit code in wParam.
+const WM_OFF: u32 = WM_APP + 5;
 
 const ID_UPDATE: usize = 1;
+const ID_EXIT: usize = 2;
 
 type Checked = anyhow::Result<Option<update::Setup>>;
 
@@ -57,6 +62,8 @@ struct Tray {
     running: bool,
     /// Whether a check for an update is under way.
     checking: bool,
+    /// Whether `/off` runs, to exit when it is done.
+    exiting: bool,
     on: HICON,
     off: HICON,
 }
@@ -301,7 +308,7 @@ fn message(hwnd: Option<HWND>, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBO
 }
 
 fn menu(hwnd: HWND, x: i32, y: i32) {
-    let Some(checking) = with_tray(|t| t.checking) else {
+    let Some((checking, exiting)) = with_tray(|t| (t.checking, t.exiting)) else {
         return;
     };
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
@@ -313,6 +320,13 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
         (MF_STRING, w!("Check for updates"))
     };
     _ = unsafe { AppendMenuW(menu, flags, ID_UPDATE, label) };
+    _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, None) };
+    let flags = if exiting {
+        MF_STRING | MF_GRAYED
+    } else {
+        MF_STRING
+    };
+    _ = unsafe { AppendMenuW(menu, flags, ID_EXIT, w!("Exit")) };
 
     // So that the menu closes when clicked away from.
     _ = unsafe { SetForegroundWindow(hwnd) };
@@ -321,8 +335,66 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
     _ = unsafe { PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
     _ = unsafe { DestroyMenu(menu) };
 
-    if id.0 as usize == ID_UPDATE && with_tray(|t| t.checking = true).is_some() {
-        check(hwnd);
+    match id.0 as usize {
+        ID_UPDATE if with_tray(|t| t.checking = true).is_some() => check(hwnd),
+        ID_EXIT => exit(hwnd),
+        _ => {}
+    }
+}
+
+/// Exit, after stopping and deleting the service if it is ours. A
+/// service of another copy is left alone.
+fn exit(hwnd: HWND) {
+    if with_tray(|t| service::ours(t.scm)).flatten() != Some(true) {
+        _ = unsafe { DestroyWindow(hwnd) };
+        return;
+    }
+    if with_tray(|t| std::mem::replace(&mut t.exiting, true)) != Some(false) {
+        return;
+    }
+    match elevate(hwnd, w!("/off")) {
+        Ok(Some(process)) => wait_off(hwnd, process),
+        Ok(None) => {
+            with_tray(|t| t.exiting = false);
+        }
+        Err(e) => {
+            with_tray(|t| t.exiting = false);
+            let text = format!("Cannot turn off DPIBreak:\n\n{e:#}");
+            message(Some(hwnd), &text, MB_ICONWARNING);
+        }
+    }
+}
+
+/// Wait for `/off` on another thread, which posts WM_OFF.
+fn wait_off(hwnd: HWND, process: HANDLE) {
+    let (hwnd, process) = (hwnd.0 as usize, process.0 as usize);
+    std::thread::spawn(move || {
+        let process = HANDLE(process as *mut c_void);
+        let mut code = 1;
+        unsafe {
+            WaitForSingleObject(process, INFINITE);
+            _ = GetExitCodeProcess(process, &mut code);
+            _ = CloseHandle(process);
+            _ = PostMessageW(
+                Some(HWND(hwnd as *mut c_void)),
+                WM_OFF,
+                WPARAM(code as usize),
+                LPARAM(0),
+            );
+        }
+    });
+}
+
+/// Turn off with `/off`, elevated. `/off` shows why it fails, and
+/// the tray stays then.
+pub fn off() -> i32 {
+    match service::off() {
+        Ok(()) => 0,
+        Err(e) => {
+            let text = format!("Cannot turn off DPIBreak:\n\n{e:#}");
+            message(None, &text, MB_ICONWARNING);
+            1
+        }
     }
 }
 
@@ -362,35 +434,43 @@ fn on_update(hwnd: HWND, checked: Checked) {
                 setup.version,
                 update::OURS
             );
-            if message(Some(hwnd), &text, MB_ICONQUESTION | MB_YESNO) == IDYES
-                && let Err(e) = elevate(hwnd)
-            {
-                message(
-                    Some(hwnd),
-                    &format!("Cannot update:\n\n{e:#}"),
-                    MB_ICONWARNING,
-                );
+            if message(Some(hwnd), &text, MB_ICONQUESTION | MB_YESNO) != IDYES {
+                return;
+            }
+            match elevate(hwnd, w!("/update")) {
+                Ok(Some(process)) => {
+                    _ = unsafe { CloseHandle(process) };
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let text = format!("Cannot update:\n\n{e:#}");
+                    message(Some(hwnd), &text, MB_ICONWARNING);
+                }
             }
         }
     }
 }
 
-/// Run this program elevated with `/update`. Ok also if the user
-/// declines.
-fn elevate(hwnd: HWND) -> anyhow::Result<()> {
+/// Run this program elevated with `params`, and return its process.
+/// None if the user declines.
+fn elevate(hwnd: HWND, params: PCWSTR) -> anyhow::Result<Option<HANDLE>> {
     let exe = HSTRING::from(std::env::current_exe()?.as_os_str());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
         hwnd,
         lpVerb: w!("runas"),
         lpFile: PCWSTR(exe.as_ptr()),
-        lpParameters: w!("/update"),
+        lpParameters: params,
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
     match unsafe { ShellExecuteExW(&mut info) } {
-        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(()),
-        r => Ok(r?),
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
+        r => {
+            r?;
+            Ok(Some(info.hProcess))
+        }
     }
 }
 
@@ -440,6 +520,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_UPDATE => {
             let checked = unsafe { Box::from_raw(lparam.0 as *mut Checked) };
             on_update(hwnd, *checked);
+        }
+        WM_OFF => {
+            with_tray(|t| t.exiting = false);
+            if wparam.0 == 0 {
+                _ = unsafe { DestroyWindow(hwnd) };
+            }
         }
         // Let the Restart Manager of the installer close us.
         WM_QUERYENDSESSION => return LRESULT(1),
@@ -545,6 +631,7 @@ pub fn run() {
         scm_armed: false,
         running: false,
         checking: false,
+        exiting: false,
         on: load_icon(instance, ICON_ON),
         off: load_icon(instance, ICON_OFF),
     };
