@@ -44,9 +44,9 @@ jobs:
         shell: pwsh
         run: ./scripts/fetch-windivert.ps1
       - name: build
-        run: cargo build --locked
+        run: cargo build --locked -p dpibreak -p dpibreak-tray
       - name: clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -p dpibreak -p dpibreak-tray -- -D warnings
       - name: test
         shell: pwsh
         run: |
