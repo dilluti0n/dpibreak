@@ -120,6 +120,16 @@ defines segments
 The transmission order follows the order given on the command
 line. Segments whose start offset exceeds the payload length are
 silently skipped. (Default: 0,1)
+.RS
+.PP
+Some clients send the first bytes of a ClientHello in a segment of
+their own. On Linux, when the largest offset is above 1, such a
+segment shorter than six bytes is held until enough of the ClientHello
+follows to cut at every offset, then the whole is split as one. The
+rules that queue such a segment use connection tracking; on nftables
+they turn on conntrack packet accounting, which stays on after
+DPIBreak exits.
+.RE
 .TP
 .B \-\-queue\-num \fI<u16>\fR
 .Linux only.
@@ -141,14 +151,20 @@ firewall mark bits selected by
 .BR \-\-mark ,
 e.g.
 .B meta mark & 0x40000000 == 0x40000000 return
-in nftables. ClientHello detection is then done in userspace.
+in nftables. ClientHello detection is then done in userspace. To
+split a ClientHello whose first segment is shorter than six bytes (see
+.BR \-\-segment\-order ),
+also queue that segment and the next few of its connection.
 .TP
 .B \-\-mark \fI<u32>\fR
 .Linux only.
 Firewall mark bits set on packets injected by DPIBreak, so that the
 rules do not queue them again. They are ORed into the mark of the
-packet being replaced, so choose bits that policy routing and other
-firewall rules do not use. Decimal, or hexadecimal with a
+packet being replaced, and set on the conntrack mark of a connection
+whose ClientHello starts with a short segment (see
+.BR \-\-segment\-order ),
+so choose bits that policy routing and other firewall rules do not
+use. Decimal, or hexadecimal with a
 .B 0x
 prefix. Must not be zero. (Default: 0x40000000)
 .TP

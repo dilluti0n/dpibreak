@@ -163,14 +163,49 @@ add rule inet {DPIBREAK_TABLE} OUTPUT tcp dport 443 @ih,0,8 0x16 @ih,40,8 0x01 q
         r#"add chain inet {DPIBREAK_TABLE} FORWARD {{ type filter hook forward priority 0; policy accept; }}
 add rule inet {DPIBREAK_TABLE} FORWARD tcp dport 443 @ih,0,8 0x16 @ih,40,8 0x01 queue num {queue_num} bypass"#
     );
-    if let Err(e) = nft(&rule) {
-        warn!("nftables: forward chain: {e}; forwarded traffic will not be handled");
+    let is_forward = nft(&rule)
+        .map_err(|e| warn!("nftables: forward chain: {e}; forwarded traffic will not be handled"))
+        .is_ok();
+
+    if opt::segment_order().last_offset() > 1 {
+        install_nft_hold_rules(is_forward);
     }
 
     // clienthello filtered by nft
     IS_U32_SUPPORTED.store(true, atomic::Ordering::Relaxed);
 
     Ok(())
+}
+
+/// Also queue a ClientHello start too short for the rule above, and the
+/// next few packets of its connection (see `pkt::hold`). Non-fatal:
+/// without these rules such a start goes out unsplit, as before.
+///
+/// A connection that predates conntrack accounting counts 0 packets, so
+/// the ranges must exclude 0.
+fn install_nft_hold_rules(is_forward: bool) {
+    let queue_num = opt::queue_num();
+    let mark = opt::mark();
+    let chains: &[&str] = if is_forward {
+        &["OUTPUT", "FORWARD"]
+    } else {
+        &["OUTPUT"]
+    };
+
+    let mut rule = String::new();
+    for chain in chains {
+        rule += &format!(
+            r#"add rule inet {DPIBREAK_TABLE} {chain} tcp dport 443 @ih,0,8 0x16 ct original packets 1-4 ct mark set ct mark | {mark}
+add rule inet {DPIBREAK_TABLE} {chain} tcp dport 443 ct mark & {mark} == {mark} ct original packets 1-6 queue num {queue_num} bypass
+"#
+        );
+    }
+
+    if let Err(e) = nft(&rule) {
+        warn!(
+            "nftables: hold rules: {e}; a ClientHello starting with a short segment will not be split"
+        );
+    }
 }
 
 impl IPTables {
@@ -192,7 +227,8 @@ impl IPTables {
             "--queue-bypass",
         ];
 
-        if iptables::is_u32_supported(self) {
+        let is_u32 = iptables::is_u32_supported(self);
+        if is_u32 {
             // Payload byte 0 is 0x16 (handshake) and byte 5 is 0x01
             // (ClientHello); `2&0xFF` is the last byte of the word at 2.
             const U32: &str = "0>>22&0x3C @ 12>>26&0x3C @ 0>>24&0xFF=0x16 && \
@@ -220,6 +256,39 @@ impl IPTables {
             self.cmd(),
             DPIBREAK_CHAIN
         );
+
+        // Without xt_u32 every packet to port 443 is queued already.
+        // With it, a short ClientHello start cannot be matched: xt_u32
+        // reads 4-byte words. Queue the third to sixth packets of each
+        // connection instead, where such a start and the rest it waits
+        // for fall.
+        if is_u32 && opt::segment_order().last_offset() > 1 {
+            let hold = [
+                "-p",
+                "tcp",
+                "--dport",
+                "443",
+                "-m",
+                "connbytes",
+                "--connbytes",
+                "3:6",
+                "--connbytes-dir",
+                "original",
+                "--connbytes-mode",
+                "packets",
+                "-j",
+                "NFQUEUE",
+                "--queue-num",
+                &q_num,
+                "--queue-bypass",
+            ];
+            if let Err(e) = self.append("mangle", DPIBREAK_CHAIN, &hold) {
+                warn!(
+                    "{}: hold rule: {e}; a ClientHello starting with a short segment will not be split",
+                    self.cmd()
+                );
+            }
+        }
 
         self.insert("mangle", "POSTROUTING", &["-j", DPIBREAK_CHAIN], 1)?;
         info!(
