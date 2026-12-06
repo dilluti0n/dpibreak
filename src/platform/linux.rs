@@ -36,7 +36,7 @@ static LOG_FILE: LazyLock<PathBuf> =
     LazyLock::new(|| path_from_env("DPIBREAK_LOG_FILE", "/var/log/dpibreak.log"));
 
 /// Returns `None` if the pid file is /dev/null, which skips the lock.
-fn lock_pid_file() -> Result<Option<File>> {
+pub fn lock_pid_file() -> Result<Option<File>> {
     use libc_s::flock;
 
     if PID_FILE.as_path() == Path::new("/dev/null") {
@@ -61,7 +61,7 @@ fn lock_pid_file() -> Result<Option<File>> {
     Ok(Some(pid_file))
 }
 
-fn write_pid_file(pid_file: Option<File>) -> Result<()> {
+pub fn write_pid_file(pid_file: Option<File>) -> Result<()> {
     let Some(pid_file) = pid_file else {
         return Ok(());
     };
@@ -94,7 +94,7 @@ fn open_log_file() -> Result<File> {
     Ok(log_file)
 }
 
-fn daemonize(pid_file: Option<File>) -> Result<()> {
+pub fn daemonize(pid_file: Option<File>) -> Result<()> {
     let log_file = open_log_file().with_context(|| LOG_FILE.display().to_string())?;
     let daemon = daemon::daemonize()?;
 
@@ -106,24 +106,11 @@ fn daemonize(pid_file: Option<File>) -> Result<()> {
     Ok(())
 }
 
-fn exit_if_not_root() {
+pub fn exit_if_not_root() {
     if libc_s::geteuid() != 0 {
         error!("{PKG_NAME} must be run as root. Try sudo.");
         std::process::exit(3);
     }
-}
-
-/// Bootstraps that don't require cleanup after load global opts
-pub fn bootstrap() -> Result<()> {
-    exit_if_not_root();
-    let pid_file = lock_pid_file()?;
-    if opt::daemon() {
-        daemonize(pid_file).context("fail to start as daemon")?;
-    } else {
-        write_pid_file(pid_file)?;
-    }
-
-    Ok(())
 }
 
 static RAW4: LazyLock<Socket> = LazyLock::new(|| {

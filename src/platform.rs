@@ -24,13 +24,13 @@ Press Ctrl+C or close this window to stop.
 pub mod windows;
 
 #[cfg(windows)]
-pub use windows::{bootstrap, local_time, pause, run, send_to_raw};
+pub use windows::{local_time, pause, run, send_to_raw};
 
 #[cfg(target_os = "linux")]
 pub mod linux;
 
 #[cfg(target_os = "linux")]
-pub use linux::{bootstrap, local_time, run, send_to_raw};
+pub use linux::{local_time, run, send_to_raw};
 
 /// pause before exit on windows to print information in console before it is closed.
 pub fn paexit(code: i32) -> ! {

@@ -79,15 +79,6 @@ fn open_handle(filter: &str, flags: prelude::WinDivertFlags) -> Result<WinDivert
     Ok(h)
 }
 
-pub fn bootstrap() -> Result<()> {
-    // A service gets CTRL_LOGOFF_EVENT whenever a user logs off.
-    if !opt::daemon() {
-        install_ctrl_handler();
-    }
-
-    Ok(())
-}
-
 static SEND_HANDLE: OnceLock<Mutex<WinDivert<NetworkLayer>>> = OnceLock::new();
 
 fn send_handle() -> &'static Mutex<WinDivert<NetworkLayer>> {
@@ -141,7 +132,7 @@ macro_rules! recv_loop {
     };
 }
 
-fn install_ctrl_handler() {
+pub fn install_ctrl_handler() {
     unsafe extern "system" {
         fn SetConsoleCtrlHandler(
             handler: Option<unsafe extern "system" fn(u32) -> i32>,

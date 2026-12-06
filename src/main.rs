@@ -29,13 +29,6 @@ const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PKG_DESCRIPTION: &str = env!("CARGO_PKG_DESCRIPTION");
 const PKG_HOMEPAGE: &str = env!("CARGO_PKG_HOMEPAGE");
 
-fn splash_banner() {
-    splash!("{PROJECT_NAME} v{PKG_VERSION}");
-    splash!("{PKG_DESCRIPTION}");
-    splash!("{PKG_HOMEPAGE}");
-    splash!("");
-}
-
 fn main_1() -> Result<()> {
     log::init();
     let opt = opt::Opt::from_args()?;
@@ -49,13 +42,32 @@ fn main_1() -> Result<()> {
         }
         return Ok(());
     }
-    splash_banner();
-    platform::bootstrap()?;
+    splash!("{PROJECT_NAME} v{PKG_VERSION}");
+    splash!("{PKG_DESCRIPTION}");
+    splash!("{PKG_HOMEPAGE}");
+    splash!("");
+    // Before the logging below, which goes to the log file as a daemon.
+    #[cfg(target_os = "linux")]
+    {
+        use anyhow::Context;
+        use platform::linux;
+
+        linux::exit_if_not_root();
+        let pid_file = linux::lock_pid_file()?;
+        if opt::daemon() {
+            linux::daemonize(pid_file).context("fail to start as daemon")?;
+        } else {
+            linux::write_pid_file(pid_file)?;
+        }
+    }
     info!("{PROJECT_NAME} v{PKG_VERSION}");
     initialized.log();
     #[cfg(windows)]
     if opt::daemon() {
         return platform::windows::service::run();
+    } else {
+        // A service gets CTRL_LOGOFF_EVENT whenever a user logs off.
+        platform::windows::install_ctrl_handler();
     }
     platform::run()?;
 
