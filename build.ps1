@@ -14,7 +14,6 @@ $Package = (cargo metadata --format-version=1 --no-deps | ConvertFrom-Json).pack
     | Where-Object { $_.name -eq $ProgramName }
 $ProjectVersion = $Package.version
 $ProjectHomepage = $Package.homepage
-$ProjectDescription = $Package.description
 $SourceDateEpoch = git log -1 --format=%ct
 
 $DistDir = Join-Path $PSScriptRoot "dist"
@@ -92,8 +91,7 @@ if (-not $Iscc) {
 }
 if ($Iscc) {
     & $Iscc /Q "/DAppVersion=$ProjectVersion" "/DAppURL=$ProjectHomepage" `
-        "/DAppDescription=$ProjectDescription" "/DDistDir=$DistPath" `
-        "/DTrayExe=$TrayExe" `
+        "/DDistDir=$DistPath" "/DTrayExe=$TrayExe" `
         (Join-Path $PSScriptRoot "res" "dpibreak.iss")
     if ($LASTEXITCODE -ne 0) {
         throw "ISCC failed with exit code $LASTEXITCODE"
