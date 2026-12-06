@@ -25,6 +25,7 @@ use crate::platform;
 use crate::tls;
 
 pub mod fake;
+mod hold;
 mod hoptab;
 
 struct PktView<'a> {
@@ -146,8 +147,9 @@ fn build_segment(
     start: u32,
     end: Option<u32>,
     out_buf: &mut Vec<u8>,
+    payload: Option<&[u8]>,
 ) -> Result<()> {
-    build_packet(view, start, end, out_buf, None, None, None)
+    build_packet(view, start, end, out_buf, payload, None, None)
 }
 
 fn send_segment(
@@ -156,20 +158,28 @@ fn send_segment(
     end: Option<u32>,
     mark: u32,
     buf: &mut Vec<u8>,
+    payload: Option<&[u8]>,
 ) -> Result<()> {
     use platform::send_to_raw;
 
     if opt::fake() && fake::fake_clienthello(view, start, end, buf)? {
         send_to_raw(buf, view.daddr(), mark)?;
     }
-    build_segment(view, start, end, buf)?;
+    build_segment(view, start, end, buf, payload)?;
     send_to_raw(buf, view.daddr(), mark)?;
 
     Ok(())
 }
 
-fn send_split(view: &PktView, order: &[opt::Segment], mark: u32, buf: &mut Vec<u8>) -> Result<()> {
-    let payload_len = view.tcp.payload().len() as u32;
+/// If `payload` is given, split it instead of the payload of `view`.
+fn send_split(
+    view: &PktView,
+    order: &[opt::Segment],
+    mark: u32,
+    buf: &mut Vec<u8>,
+    payload: Option<&[u8]>,
+) -> Result<()> {
+    let payload_len = payload.unwrap_or(view.tcp.payload()).len() as u32;
 
     for &opt::Segment(start, end) in order {
         if start >= payload_len {
@@ -184,7 +194,7 @@ fn send_split(view: &PktView, order: &[opt::Segment], mark: u32, buf: &mut Vec<u
         } else {
             Some(end)
         };
-        send_segment(view, start, end, mark, buf)?;
+        send_segment(view, start, end, mark, buf, payload)?;
         if end.is_some() {
             std::thread::sleep(std::time::Duration::from_millis(opt::delay_ms()));
         }
@@ -241,6 +251,34 @@ pub fn put_hop(pkt: &[u8]) {
 /// `pkt`, kept on the packets sent in its place.
 pub fn handle_packet(pkt: &[u8], mark: u32, buf: &mut Vec<u8>) -> Result<bool> {
     let view = PktView::from_raw(pkt)?;
+    let order = opt::segment_order();
+
+    match hold::on_packet(&view, pkt, order.last_offset()) {
+        hold::Action::Pass => {}
+        hold::Action::Hold => {
+            debug!(
+                "hold: dst={} tcp_payload_len={}",
+                view.daddr(),
+                view.tcp.payload().len()
+            );
+            return Ok(true);
+        }
+        hold::Action::Send { pkt, payload } => {
+            let start = PktView::from_raw(&pkt)?;
+            send_split(&start, order.segments(), mark, buf, Some(&payload))?;
+            return Ok(true);
+        }
+        hold::Action::Release { pkt, payload } => {
+            debug!(
+                "hold: release dst={} held_len={}",
+                view.daddr(),
+                payload.len()
+            );
+            let start = PktView::from_raw(&pkt)?;
+            build_segment(&start, 0, None, buf, Some(&payload))?;
+            platform::send_to_raw(buf, start.daddr(), mark)?;
+        }
+    }
 
     // Checked even when the kernel already filtered ClientHello:
     // nf_queue() segments a GSO skb after the rule matched, so the
@@ -252,7 +290,7 @@ pub fn handle_packet(pkt: &[u8], mark: u32, buf: &mut Vec<u8>) -> Result<bool> {
     // TODO: if clienthello packet has been (unlikely) fragmented,
     // we should find the second part and drop, reassemble it here.
 
-    send_split(&view, opt::segment_order().segments(), mark, buf)?;
+    send_split(&view, order.segments(), mark, buf, None)?;
 
     Ok(true)
 }

@@ -118,6 +118,11 @@ impl SegmentOrder {
     pub fn segments(&self) -> &[Segment] {
         &self.segments
     }
+
+    /// Largest offset.
+    pub fn last_offset(&self) -> u32 {
+        self.segments.iter().map(|s| s.0).max().unwrap()
+    }
 }
 
 impl std::str::FromStr for SegmentOrder {
