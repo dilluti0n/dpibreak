@@ -69,7 +69,7 @@ Root: HKLM; Subkey: "{#RunKey}"; ValueType: string; ValueName: "DPIBreak"; \
     ValueData: """{app}\{#TrayName}"""; Flags: uninsdeletevalue
 
 [UninstallDelete]
-; Made by dpibreak --update.
+; Made by the update of dpibreak-tray.
 Type: filesandordirs; Name: "{app}\update"
 
 [Run]

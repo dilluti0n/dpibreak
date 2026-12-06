@@ -50,11 +50,8 @@ thiserror = "2.0.18"
 windivert = { package = "windivert-dpibreak", path = "crates/windivert", version = "0.6.1" }
 windows = { version = "0.62", features = [
     "Win32",
-    "Win32_Networking_WinHttp",
     "Win32_Security",
-    "Win32_Security_Cryptography",
     "Win32_System",
-    "Win32_System_Registry",
     "Win32_System_Services",
     "Win32_System_Threading",
 ] }

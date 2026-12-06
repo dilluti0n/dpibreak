@@ -15,8 +15,9 @@ Windows:
 - Installer (`dpibreak-*-x86_64-pc-windows-msvc-setup.exe`). It adds
   DPIBreak to the PATH, and can register the Windows service to start
   at boot.
-- `--update` to update an installed copy to the latest release. The
-  release is checked against its GPG signature.
+- Check for updates from the menu of the notification area icon, to
+  update an installed copy to the latest release. The release is
+  checked against its GPG signature.
 
 ### Changed
 Linux:
