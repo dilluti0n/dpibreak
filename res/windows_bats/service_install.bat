@@ -15,7 +15,7 @@
 sc stop %SERVNAME%
 sc delete %SERVNAME%
 sc create %SERVNAME% binPath= "\"%EXE%\" %ARGS%" start= auto
-sc description %SERVNAME% "Fast and easy-to-use DPI circumvention tool in Rust."
+sc description %SERVNAME% "System-wide DPI circumvention with minimal configuration"
 sc start %SERVNAME%
 @if %ERRORLEVEL% equ 0 (
     @echo.
