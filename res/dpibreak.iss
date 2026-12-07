@@ -61,6 +61,8 @@ Name: "{group}\DPIBreak"; Filename: "{app}\{#TrayName}"
 [Registry]
 Root: HKLM; Subkey: "{#RunKey}"; ValueType: string; ValueName: "DPIBreak"; \
     ValueData: """{app}\{#TrayName}"""; Flags: uninsdeletevalue
+; dpibreak-tray keeps the options of the service here.
+Root: HKLM; Subkey: "Software\DPIBreak"; Flags: uninsdeletekey
 
 [UninstallDelete]
 ; Made by the update of dpibreak-tray.

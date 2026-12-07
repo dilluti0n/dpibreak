@@ -19,14 +19,22 @@ mod update;
 
 fn main() {
     #[cfg(windows)]
-    match std::env::args_os()
-        .nth(1)
-        .as_deref()
-        .and_then(|a| a.to_str())
     {
-        Some("/update") => tray::update(),
-        Some("/on") => std::process::exit(tray::elevated(service::on, "turn on")),
-        Some("/off") => std::process::exit(tray::elevated(service::off, "turn off")),
-        _ => tray::run(),
+        let mut args = std::env::args_os().skip(1);
+        match args.next().as_deref().and_then(|a| a.to_str()) {
+            Some("/apply") => {
+                // A bad one is left for Settings::parse to refuse.
+                let rest: Vec<String> = args.map(|a| a.into_string().unwrap_or_default()).collect();
+                let apply = || {
+                    let settings = service::Settings::parse(rest.iter().map(String::as_str))?;
+                    service::apply(settings)
+                };
+                std::process::exit(tray::elevated(apply, "change the settings of"))
+            }
+            Some("/update") => tray::update(),
+            Some("/on") => std::process::exit(tray::elevated(service::on, "turn on")),
+            Some("/off") => std::process::exit(tray::elevated(service::off, "turn off")),
+            _ => tray::run(),
+        }
     }
 }

@@ -9,7 +9,7 @@
 //! icon as it is until they end. While there is no service, the icon
 //! shows it as stopped, and the tray waits for the SCM to create one.
 
-use crate::service::{self, SERVICE};
+use crate::service::{self, SERVICE, Settings};
 use crate::update;
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -39,12 +39,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetSystemMetrics, HICON, IDYES, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW,
     MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MESSAGEBOX_RESULT,
-    MESSAGEBOX_STYLE, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MWMO_ALERTABLE, MWMO_INPUTAVAILABLE,
-    MessageBoxW, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW,
-    PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
-    SW_SHOWNORMAL, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenuEx, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_NULL,
-    WM_QUERYENDSESSION, WM_QUIT, WNDCLASSW, WS_OVERLAPPED,
+    MESSAGEBOX_STYLE, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+    MWMO_ALERTABLE, MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+    PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SW_SHOWNORMAL, SetForegroundWindow, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU,
+    WM_DESTROY, WM_ENDSESSION, WM_NULL, WM_QUERYENDSESSION, WM_QUIT, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -66,6 +66,7 @@ const WM_DONE: u32 = WM_APP + 5;
 const ID_TOGGLE: usize = 1;
 const ID_UPDATE: usize = 2;
 const ID_EXIT: usize = 3;
+const ID_AUTOTTL: usize = 4;
 
 /// What runs elevated.
 #[derive(Clone, Copy, PartialEq)]
@@ -74,13 +75,15 @@ enum Job {
     Off,
     /// Off, and exit if it is done.
     Exit,
+    Apply(Settings),
 }
 
 impl Job {
-    fn params(self) -> PCWSTR {
+    fn params(self) -> HSTRING {
         match self {
-            Job::On => w!("/on"),
-            Job::Off | Job::Exit => w!("/off"),
+            Job::On => "/on".into(),
+            Job::Off | Job::Exit => "/off".into(),
+            Job::Apply(settings) => format!("/apply {}", settings.args()).into(),
         }
     }
 }
@@ -359,6 +362,8 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
+    // The default if they cannot be read; applying writes them anew.
+    let settings = Settings::load().unwrap_or_default();
     let busy = |b: bool| if b { MF_STRING | MF_GRAYED } else { MF_STRING };
 
     // Off is no service at all; a stopped one is turned on again.
@@ -370,6 +375,13 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
     // A service of another copy is left alone.
     let flags = busy(job.is_some() || ours == Some(false));
     _ = unsafe { AppendMenuW(menu, flags, ID_TOGGLE, label) };
+    let checked = if settings.autottl {
+        MF_CHECKED
+    } else {
+        MF_UNCHECKED
+    };
+    let label = w!("Fake packets (auto TTL)");
+    _ = unsafe { AppendMenuW(menu, flags | checked, ID_AUTOTTL, label) };
     _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, None) };
     let label = if checking {
         w!("Checking for updates...")
@@ -388,6 +400,10 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
 
     match id.0 as usize {
         ID_TOGGLE => start(hwnd, toggle),
+        ID_AUTOTTL => {
+            let autottl = !settings.autottl;
+            start(hwnd, Job::Apply(Settings { autottl }));
+        }
         ID_UPDATE if with_tray(|t| t.checking = true).is_some() => check(hwnd),
         // Off first, unless the service is not ours to turn off.
         ID_EXIT if ours == Some(true) => start(hwnd, Job::Exit),
@@ -404,7 +420,7 @@ fn start(hwnd: HWND, job: Job) {
     if free != Some(true) {
         return;
     }
-    match elevate(hwnd, job.params()) {
+    match elevate(hwnd, &job.params()) {
         Ok(Some(process)) => wait_job(hwnd, process),
         Ok(None) => {
             with_tray(|t| t.job = None);
@@ -437,9 +453,9 @@ fn wait_job(hwnd: HWND, process: HANDLE) {
     });
 }
 
-/// Run `job`, elevated with `/on` or `/off`, and return the exit
+/// Run `job`, elevated with `/on`, `/off` or `/apply`, and return the exit
 /// code. It shows why it fails, as the tray does not.
-pub fn elevated(job: fn() -> anyhow::Result<()>, what: &str) -> i32 {
+pub fn elevated(job: impl FnOnce() -> anyhow::Result<()>, what: &str) -> i32 {
     match job() {
         Ok(()) => 0,
         Err(e) => {
@@ -489,7 +505,7 @@ fn on_update(hwnd: HWND, checked: Checked) {
             if message(Some(hwnd), &text, MB_ICONQUESTION | MB_YESNO) != IDYES {
                 return;
             }
-            match elevate(hwnd, w!("/update")) {
+            match elevate(hwnd, &"/update".into()) {
                 Ok(Some(process)) => {
                     _ = unsafe { CloseHandle(process) };
                 }
@@ -505,7 +521,7 @@ fn on_update(hwnd: HWND, checked: Checked) {
 
 /// Run this program elevated with `params`, and return its process.
 /// None if the user declines.
-fn elevate(hwnd: HWND, params: PCWSTR) -> anyhow::Result<Option<HANDLE>> {
+fn elevate(hwnd: HWND, params: &HSTRING) -> anyhow::Result<Option<HANDLE>> {
     let exe = HSTRING::from(std::env::current_exe()?.as_os_str());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -513,7 +529,7 @@ fn elevate(hwnd: HWND, params: PCWSTR) -> anyhow::Result<Option<HANDLE>> {
         hwnd,
         lpVerb: w!("runas"),
         lpFile: PCWSTR(exe.as_ptr()),
-        lpParameters: params,
+        lpParameters: PCWSTR(params.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
