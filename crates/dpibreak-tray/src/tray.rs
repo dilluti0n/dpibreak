@@ -14,14 +14,38 @@ use crate::update;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::OnceLock;
-use windows::Win32::Foundation::*;
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_SERVICE_NOTIFY_CLIENT_LAGGING,
+    ERROR_SUCCESS, GetLastError, HANDLE, HINSTANCE, HLOCAL, HWND, LPARAM, LRESULT, LocalFree,
+    WIN32_ERROR, WPARAM,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Services::*;
+use windows::Win32::System::Services::{
+    CloseServiceHandle, NotifyServiceStatusChangeW, OpenSCManagerW, OpenServiceW,
+    QueryServiceStatus, SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE,
+    SERVICE_NOTIFY_2W, SERVICE_NOTIFY_CREATED, SERVICE_NOTIFY_DELETE_PENDING,
+    SERVICE_NOTIFY_RUNNING, SERVICE_NOTIFY_STATUS_CHANGE, SERVICE_NOTIFY_STOPPED,
+    SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATUS,
+};
 use windows::Win32::System::Threading::{
     CreateMutexW, GetExitCodeProcess, INFINITE, WaitForSingleObject,
 };
-use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
+    NIN_SELECT, NINF_KEY, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+    SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, Shell_NotifyIconW, ShellExecuteExW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, GetSystemMetrics, HICON, IDYES, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW,
+    MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MESSAGEBOX_RESULT,
+    MESSAGEBOX_STYLE, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MWMO_ALERTABLE, MWMO_INPUTAVAILABLE,
+    MessageBoxW, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW,
+    PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
+    SW_SHOWNORMAL, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenuEx, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_NULL,
+    WM_QUERYENDSESSION, WM_QUIT, WNDCLASSW, WS_OVERLAPPED,
+};
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 /// Resource ids of the icons; see build.rs.
