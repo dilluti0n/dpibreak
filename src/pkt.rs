@@ -15,6 +15,9 @@
 // You should have received a copy of the GNU General Public License
 // along with DPIBreak. If not, see <https://www.gnu.org/licenses/>.
 
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
 use anyhow::Result;
 use anyhow::anyhow;
 use etherparse::{IpSlice, TcpSlice};
@@ -24,8 +27,11 @@ use crate::opt::{self, Segment};
 use crate::platform;
 use crate::tls;
 
+mod delayq;
 pub mod fake;
 mod hoptab;
+
+pub use delayq::DelayQueue;
 
 struct PktView<'a> {
     ip: IpSlice<'a>,
@@ -145,21 +151,54 @@ fn build_segment(view: &PktView, seg: Segment, out_buf: &mut Vec<u8>) -> Result<
     build_packet(view, seg.start, seg.end, out_buf, None, None, None)
 }
 
-fn send_segment(view: &PktView, seg: Segment, mark: u32, buf: &mut Vec<u8>) -> Result<()> {
-    use platform::send_to_raw;
+/// Send `buf` now, or queue a copy on `dq` to be sent at `at`.
+fn send_at(
+    at: Option<Instant>,
+    dst: IpAddr,
+    mark: u32,
+    buf: &[u8],
+    dq: &mut DelayQueue,
+) -> Result<()> {
+    match at.map(|at| dq.push(at, dst, mark, buf)) {
+        Some(Ok(())) => Ok(()),
+        Some(Err(e)) => {
+            warn!("send_at: dst={dst} pkt_len={}: {e}; sending now", buf.len());
+            platform::send_to_raw(buf, dst, mark)
+        }
+        None => platform::send_to_raw(buf, dst, mark),
+    }
+}
 
+fn send_segment(
+    view: &PktView,
+    seg: Segment,
+    mark: u32,
+    at: Option<Instant>,
+    buf: &mut Vec<u8>,
+    dq: &mut DelayQueue,
+) -> Result<()> {
     if opt::fake() && fake::fake_clienthello(view, seg, buf)? {
-        send_to_raw(buf, view.daddr(), mark)?;
+        send_at(at, view.daddr(), mark, buf, dq)?;
     }
     build_segment(view, seg, buf)?;
-    send_to_raw(buf, view.daddr(), mark)?;
+    send_at(at, view.daddr(), mark, buf, dq)?;
 
     Ok(())
 }
 
-fn send_split(view: &PktView, order: &[Segment], mark: u32, buf: &mut Vec<u8>) -> Result<()> {
+/// Send the segments of `view` in `order`, `--delay-ms` apart. Those
+/// after the first delay are queued on `dq`.
+fn send_split(
+    view: &PktView,
+    order: &[Segment],
+    mark: u32,
+    buf: &mut Vec<u8>,
+    dq: &mut DelayQueue,
+) -> Result<()> {
     let payload_len = view.tcp.payload().len() as u32;
-    let mut sent = false;
+    let delay = Duration::from_millis(opt::delay_ms());
+    let now = Instant::now();
+    let mut at = None;
 
     for &Segment { start, end } in order {
         if start >= payload_len {
@@ -170,11 +209,9 @@ fn send_split(view: &PktView, order: &[Segment], mark: u32, buf: &mut Vec<u8>) -
             continue;
         }
         let end = end.filter(|&end| end <= payload_len);
-        if sent {
-            std::thread::sleep(std::time::Duration::from_millis(opt::delay_ms()));
-        }
-        send_segment(view, Segment { start, end }, mark, buf)?;
-        sent = true;
+        at = Some(at.map_or(now, |at| at + delay));
+        let seg = Segment { start, end };
+        send_segment(view, seg, mark, at.filter(|&at| at > now), buf, dq)?;
     }
 
     debug!(
@@ -225,8 +262,14 @@ pub fn put_hop(pkt: &[u8]) {
 }
 
 /// Return Ok(true) if packet is handled. `mark` is the firewall mark of
-/// `pkt`, kept on the packets sent in its place.
-pub fn handle_packet(pkt: &[u8], mark: u32, buf: &mut Vec<u8>) -> Result<bool> {
+/// `pkt`, kept on the packets sent in its place. Packets to be sent
+/// later are queued on `dq`.
+pub fn handle_packet(
+    pkt: &[u8],
+    mark: u32,
+    buf: &mut Vec<u8>,
+    dq: &mut DelayQueue,
+) -> Result<bool> {
     let view = PktView::from_raw(pkt)?;
 
     // Checked even when the kernel already filtered ClientHello:
@@ -239,15 +282,15 @@ pub fn handle_packet(pkt: &[u8], mark: u32, buf: &mut Vec<u8>) -> Result<bool> {
     // TODO: if clienthello packet has been (unlikely) fragmented,
     // we should find the second part and drop, reassemble it here.
 
-    send_split(&view, opt::segment_order().segments(), mark, buf)?;
+    send_split(&view, opt::segment_order().segments(), mark, buf, dq)?;
 
     Ok(true)
 }
 
 #[macro_export]
 macro_rules! handle_packet {
-    ($bytes:expr, $mark:expr, $buf:expr, handled => $on_handled:expr, rejected => $on_rejected:expr $(,)?) => {{
-        match $crate::pkt::handle_packet($bytes, $mark, $buf) {
+    ($bytes:expr, $mark:expr, $buf:expr, $dq:expr, handled => $on_handled:expr, rejected => $on_rejected:expr $(,)?) => {{
+        match $crate::pkt::handle_packet($bytes, $mark, $buf, $dq) {
             Ok(true) => $on_handled,
             Ok(false) => $on_rejected,
             Err(e) => {

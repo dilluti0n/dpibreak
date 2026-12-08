@@ -24,6 +24,7 @@ use anyhow::{Context, Result, bail};
 use log::{debug, info, warn};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread;
+use std::time::Instant;
 use windivert::prelude::{WinDivertError, WinDivertRecvError, WinDivertShutdownMode};
 use windivert::{WinDivert, layer::NetworkLayer, prelude};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
@@ -114,6 +115,19 @@ fn send_to_raw_1(pkt: &[u8]) -> Result<()> {
 
 pub fn send_to_raw(pkt: &[u8], _dst: std::net::IpAddr, _mark: u32) -> Result<()> {
     send_to_raw_1(pkt)
+}
+
+/// Wait for the packets on `dq` and send them.
+fn send_delayed(dq: &mut pkt::DelayQueue) {
+    while let Some(at) = dq.next_at() {
+        thread::sleep(at.saturating_duration_since(Instant::now()));
+        while let Some((pkt, _, _)) = dq.peek_due(at) {
+            if let Err(e) = send_to_raw_1(pkt) {
+                warn!("send_to_raw: {e}");
+            }
+            dq.pop();
+        }
+    }
 }
 
 macro_rules! recv_loop {
@@ -242,6 +256,7 @@ pub fn run() -> Result<()> {
     _ = SEND_HANDLE.set(Mutex::new(open_handle("false", flags)?));
 
     let mut buf = Vec::<u8>::with_capacity(super::PACKET_SIZE_CAP);
+    let mut dq = pkt::DelayQueue::default();
 
     let sniff_thread = if opt::fake_autottl() {
         let handle = open_recv_handle(
@@ -274,9 +289,11 @@ pub fn run() -> Result<()> {
             &pkt.data,
             0,
             &mut buf,
+            &mut dq,
             handled => {},
             rejected => send_to_raw_1(&pkt.data)?
-        )
+        );
+        send_delayed(&mut dq);
     });
     drop(divert);
     if let Some(jh) = sniff_thread
