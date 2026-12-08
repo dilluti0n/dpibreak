@@ -8,13 +8,15 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_NOT_ACTIVE};
 use windows::Win32::System::Services::{
-    ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
-    OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, QueryServiceStatus,
-    SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SERVICE_AUTO_START,
-    SERVICE_CHANGE_CONFIG, SERVICE_CONFIG_DESCRIPTION, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW,
-    SERVICE_ERROR_NORMAL, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
-    SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE,
-    SERVICE_STOP, SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS, StartServiceW,
+    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
+    CreateServiceW, ENUM_SERVICE_TYPE, OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW,
+    QueryServiceConfigW, QueryServiceStatus, SC_HANDLE, SC_MANAGER_CONNECT,
+    SC_MANAGER_CREATE_SERVICE, SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG,
+    SERVICE_CONFIG_DESCRIPTION, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW, SERVICE_DISABLED,
+    SERVICE_ERROR, SERVICE_ERROR_NORMAL, SERVICE_NO_CHANGE, SERVICE_QUERY_CONFIG,
+    SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START, SERVICE_START_PENDING,
+    SERVICE_START_TYPE, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STOP,
+    SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS, StartServiceW,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -24,8 +26,6 @@ const ARGS: &str = "-d";
 /// The description of the dpibreak package; a test checks it against
 /// Cargo.toml.
 const DESCRIPTION: &str = "System-wide DPI circumvention with minimal configuration";
-/// The standard access right to delete an object.
-const DELETE: u32 = 0x0001_0000;
 /// How long to wait for the service to start or stop.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -94,6 +94,26 @@ fn wait(service: &Handle, pending: SERVICE_STATUS_CURRENT_STATE) -> Result<u32> 
     }
 }
 
+/// Change when the service starts: at boot, or never.
+fn set_start(service: &Handle, start: SERVICE_START_TYPE) -> Result<()> {
+    unsafe {
+        ChangeServiceConfigW(
+            service.0,
+            ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE),
+            start,
+            SERVICE_ERROR(SERVICE_NO_CHANGE),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            None,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+        )
+    }
+    .context("cannot change the service")
+}
+
 /// Make the service as the installer does, starting at boot.
 fn create(scm: SC_HANDLE, access: u32) -> Result<Handle> {
     let path = HSTRING::from(format!("\"{}\" {ARGS}", dpibreak_exe()?.display()));
@@ -131,19 +151,21 @@ fn create(scm: SC_HANDLE, access: u32) -> Result<Handle> {
     Ok(service)
 }
 
-/// Make the service if there is none, and start it. Run elevated, with
-/// `/on`.
+/// Make the service if there is none, and start it, at boot too. Run
+/// elevated, with `/on`.
 pub fn on() -> Result<()> {
     let scm = unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE) }
         .context("cannot open the service control manager")?;
     let scm = Handle(scm);
-    let access = SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START;
+    let access =
+        SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_CHANGE_CONFIG | SERVICE_START;
     let service = match open(scm.0, access) {
         Some(service) => {
             ensure!(
                 runs_ours(&service)?,
                 "the dpibreak service runs another copy of DPIBreak; leaving it alone"
             );
+            set_start(&service, SERVICE_AUTO_START)?;
             service
         }
         None => create(scm.0, access)?,
@@ -162,13 +184,13 @@ pub fn on() -> Result<()> {
     Ok(())
 }
 
-/// Stop and delete the service. Run elevated, with `/off`. Deleting
-/// alone would leave it running until it stops.
+/// Stop the service, and keep it from starting at boot. Run elevated,
+/// with `/off`. It is kept, with any options added to it.
 pub fn off() -> Result<()> {
     let scm = unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT) }
         .context("cannot open the service control manager")?;
     let scm = Handle(scm);
-    let access = SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_STOP | DELETE;
+    let access = SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_CHANGE_CONFIG | SERVICE_STOP;
     let Some(service) = open(scm.0, access) else {
         return Ok(());
     };
@@ -176,6 +198,7 @@ pub fn off() -> Result<()> {
         runs_ours(&service)?,
         "the dpibreak service runs another copy of DPIBreak; leaving it alone"
     );
+    set_start(&service, SERVICE_DISABLED)?;
 
     let mut status = SERVICE_STATUS::default();
     match unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) } {
@@ -187,8 +210,7 @@ pub fn off() -> Result<()> {
     if wait(&service, SERVICE_STOP_PENDING)? != SERVICE_STOPPED.0 {
         bail!("the service did not stop");
     }
-
-    unsafe { DeleteService(service.0) }.context("cannot delete the service")
+    Ok(())
 }
 
 #[cfg(test)]

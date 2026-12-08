@@ -361,7 +361,7 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
     };
     let busy = |b: bool| if b { MF_STRING | MF_GRAYED } else { MF_STRING };
 
-    // Off is no service at all; a stopped one is turned on again.
+    // A stopped service, or none, is off.
     let (label, toggle) = if ours.is_some() && running {
         (w!("Turn off"), Job::Off)
     } else {
