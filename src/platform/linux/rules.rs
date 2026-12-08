@@ -6,10 +6,6 @@ use log::{info, warn};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-mod iptables;
-
-use iptables::{IPTables, cleanup_xt_u32};
-
 use crate::opt;
 
 const DPIBREAK_CHAIN: &str = "DPIBREAK";
@@ -65,28 +61,45 @@ fn nft(rule: &str) -> Result<()> {
     exec_process(&[opt::nft_command(), "-f", "-"], Some(rule))
 }
 
-pub struct InstalledRules {
-    is_nft_not_supported: bool,
-    ipt: Option<IPTables>,
-    ip6: Option<IPTables>,
+fn ipt_cmd(is_ipv6: bool) -> &'static str {
+    if is_ipv6 { "ip6tables" } else { "iptables" }
 }
 
-fn install_ipt6(is_ipv6: bool) -> Option<IPTables> {
-    let ipt = IPTables::new(is_ipv6)
-        .map_err(|e| warn!("iptables: {e}"))
-        .ok()?;
-    if let Err(e) = ipt.install() {
-        warn!("iptables: {e}");
-        _ = ipt.cleanup(); // partial rules
-        return None;
+/// Apply iptables rules with `iptables-restore --noflush`.
+fn ipt(is_ipv6: bool, rules: &str) -> Result<()> {
+    let cmd = format!("{}-restore", ipt_cmd(is_ipv6));
+    info!("{cmd}: {rules}");
+    exec_process(
+        &[&cmd, "--noflush"],
+        Some(&format!("*mangle\n{rules}\nCOMMIT\n")),
+    )
+}
+
+pub struct InstalledRules {
+    is_nft_not_supported: bool,
+    ipt: bool,
+    ip6: bool,
+}
+
+/// Return whether the rules are installed.
+fn install_ipt6(is_ipv6: bool) -> bool {
+    let cmd = ipt_cmd(is_ipv6);
+
+    if let Err(e) = ipt(is_ipv6, &ipt_rules(is_ipv6, true)) {
+        warn!("{cmd}: {e}");
+        warn!("{cmd}: retrying without xt_u32; every packet to port 443 will be queued");
+        if let Err(e) = ipt(is_ipv6, &ipt_rules(is_ipv6, false)) {
+            warn!("{cmd}: {e}");
+            return false;
+        }
     }
-    Some(ipt)
+    true
 }
 
 pub fn install() -> Result<InstalledRules> {
     let mut is_nft_not_supported = false;
-    let mut ipt = None;
-    let mut ip6 = None;
+    let mut ipt = false;
+    let mut ip6 = false;
 
     if let Err(e) = install_nft_rules() {
         is_nft_not_supported = true;
@@ -96,7 +109,7 @@ pub fn install() -> Result<InstalledRules> {
         ipt = install_ipt6(false);
         ip6 = install_ipt6(true);
 
-        if ipt.is_none() && ip6.is_none() {
+        if !ipt && !ip6 {
             anyhow::bail!("failed to install rules");
         }
     }
@@ -111,30 +124,30 @@ pub fn install() -> Result<InstalledRules> {
 impl Drop for InstalledRules {
     fn drop(&mut self) {
         if self.is_nft_not_supported {
-            if let Some(ipt) = &self.ipt {
-                ipt.cleanup()
-                    .map_err(|e| warn!("fail to cleanup iptables rules: {e}"))
-                    .ok();
+            if self.ipt
+                && let Err(e) = ipt6_cleanup(false)
+            {
+                warn!("fail to cleanup iptables rules: {e}");
             }
-            if let Some(ipt) = &self.ip6 {
-                ipt.cleanup()
-                    .map_err(|e| warn!("fail to cleanup ip6tables rules: {e}"))
-                    .ok();
+            if self.ip6
+                && let Err(e) = ipt6_cleanup(true)
+            {
+                warn!("fail to cleanup ip6tables rules: {e}");
             }
-            cleanup_xt_u32()
-                .map_err(|e| warn!("fail to cleanup xt_u32: {e}"))
-                .ok();
-        } else {
-            nft_cleanup()
-                .map_err(|e| warn!("fail to cleanup nftables rules: {e}"))
-                .ok();
+        } else if let Err(e) = nft_cleanup() {
+            warn!("fail to cleanup nftables rules: {e}");
         }
     }
 }
 
 pub fn ipt6_cleanup(is_ipv6: bool) -> Result<()> {
-    let ipt6 = IPTables::new(is_ipv6)?;
-    ipt6.cleanup()
+    let delete_jump = format!("-D POSTROUTING -j {DPIBREAK_CHAIN}");
+
+    _ = ipt(is_ipv6, &delete_jump);
+    ipt(
+        is_ipv6,
+        &format!("-F {DPIBREAK_CHAIN}\n-X {DPIBREAK_CHAIN}"),
+    )
 }
 
 pub fn nft_cleanup() -> Result<()> {
@@ -168,84 +181,30 @@ add rule inet {DPIBREAK_TABLE} FORWARD tcp dport 443 @ih,0,8 0x16 @ih,40,8 0x01 
     Ok(())
 }
 
-impl IPTables {
-    fn install(&self) -> Result<()> {
-        let q_num = crate::opt::queue_num().to_string();
-        // prevent inf loop
-        let mark = crate::opt::mark();
-        let mark = format!("{mark}/{mark}");
+/// Rules for [`ipt()`]. Without `u32`, every packet to port 443 is
+/// queued, and userspace tells ClientHello from the rest.
+fn ipt_rules(is_ipv6: bool, u32: bool) -> String {
+    // Payload byte 0 is 0x16 (handshake) and byte 5 is 0x01
+    // (ClientHello); `2&0xFF` is the last byte of the word at 2.
+    const U32: &str = "0>>22&0x3C @ 12>>26&0x3C @ 0>>24&0xFF=0x16 && \
+                       0>>22&0x3C @ 12>>26&0x3C @ 2&0xFF=0x01";
+    // The IPv6 header has a fixed length of 40 bytes.
+    const U32_V6: &str = "52>>26&0x3C @ 40>>24&0xFF=0x16 && \
+                          52>>26&0x3C @ 42&0xFF=0x01";
 
-        let mut rule = vec![
-            "-p",
-            "tcp",
-            "--dport",
-            "443",
-            "-j",
-            "NFQUEUE",
-            "--queue-num",
-            &q_num,
-            "--queue-bypass",
-        ];
+    let q_num = opt::queue_num();
+    let mark = opt::mark();
+    let u32 = match (u32, is_ipv6) {
+        (false, _) => String::new(),
+        (true, false) => format!(r#" -m u32 --u32 "{U32}""#),
+        (true, true) => format!(r#" -m u32 --u32 "{U32_V6}""#),
+    };
 
-        if iptables::is_u32_supported(self) {
-            // Payload byte 0 is 0x16 (handshake) and byte 5 is 0x01
-            // (ClientHello); `2&0xFF` is the last byte of the word at 2.
-            const U32: &str = "0>>22&0x3C @ 12>>26&0x3C @ 0>>24&0xFF=0x16 && \
-                           0>>22&0x3C @ 12>>26&0x3C @ 2&0xFF=0x01";
-            // The IPv6 header has a fixed length of 40 bytes.
-            const U32_V6: &str = "52>>26&0x3C @ 40>>24&0xFF=0x16 && \
-                              52>>26&0x3C @ 42&0xFF=0x01";
-
-            let u32 = if self.is_ipv6() { U32_V6 } else { U32 };
-            rule.extend_from_slice(&["-m", "u32", "--u32", u32]);
-        }
-
-        self.new_chain("mangle", DPIBREAK_CHAIN)?;
-
-        self.insert(
-            "mangle",
-            DPIBREAK_CHAIN,
-            &["-m", "mark", "--mark", &mark, "-j", "RETURN"],
-            1,
-        )?;
-
-        self.append("mangle", DPIBREAK_CHAIN, &rule)?;
-        info!(
-            "{}: new chain {} on table mangle",
-            self.cmd(),
-            DPIBREAK_CHAIN
-        );
-
-        self.insert("mangle", "POSTROUTING", &["-j", DPIBREAK_CHAIN], 1)?;
-        info!(
-            "{}: add jump to {} chain on POSTROUTING",
-            self.cmd(),
-            DPIBREAK_CHAIN
-        );
-
-        Ok(())
-    }
-
-    fn cleanup(&self) -> Result<()> {
-        if self
-            .delete("mangle", "POSTROUTING", &["-j", DPIBREAK_CHAIN])
-            .is_ok()
-        {
-            info!(
-                "{}: delete jump to {} from mangle/POSTROUTING",
-                self.cmd(),
-                DPIBREAK_CHAIN
-            );
-        }
-
-        if self.flush_chain("mangle", DPIBREAK_CHAIN).is_ok() {
-            info!("{}: flush chain {}", self.cmd(), DPIBREAK_CHAIN);
-        }
-
-        if self.delete_chain("mangle", DPIBREAK_CHAIN).is_ok() {
-            info!("{}: delete chain {}", self.cmd(), DPIBREAK_CHAIN);
-        }
-
-        Ok(())
-    }
+    // The mark rule prevents an infinite loop on injected packets.
+    format!(
+        r#":{DPIBREAK_CHAIN} - [0:0]
+-A {DPIBREAK_CHAIN} -m mark --mark {mark}/{mark} -j RETURN
+-A {DPIBREAK_CHAIN} -p tcp --dport 443{u32} -j NFQUEUE --queue-num {q_num} --queue-bypass
+-I POSTROUTING 1 -j {DPIBREAK_CHAIN}"#
+    )
 }
