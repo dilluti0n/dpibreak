@@ -23,6 +23,12 @@ Linux:
 - nftables: ClientHello forwarded through this host (e.g. a
   WireGuard/VPN server or a router) is now handled too, as it already
   was on the iptables path. (#31)
+- A ClientHello whose first segment is shorter than six bytes (e.g.
+  with AdGuard's DPI protection on) is now held and split by
+  `--segment-order` once enough of it arrives, when the largest offset
+  is above 1. Rules for this are added to the nftables chains (marking
+  the connection with the `--mark` bits, which turns on conntrack
+  accounting) and, when `xt_u32` is used, to the iptables chain. (#64)
 - Injected packets keep the firewall mark of the packet they replace,
   with `0x40000000` ORed in, instead of a fixed `0xd001`. Policy
   routing by mark, as on Android, now applies to them too.
