@@ -6,7 +6,7 @@ use log::{info, warn};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{IS_U32_SUPPORTED, exec_process};
+use super::exec_process;
 
 static IS_XT_U32_LOADED_BY_US: AtomicBool = AtomicBool::new(false);
 
@@ -90,10 +90,6 @@ fn ensure_xt_u32() -> Result<()> {
 }
 
 pub fn is_u32_supported(ipt: &IPTables) -> bool {
-    if IS_U32_SUPPORTED.load(Ordering::Relaxed) {
-        return true;
-    }
-
     if ensure_xt_u32().is_err() {
         warn!("xt_u32 not supported");
         return false;
@@ -106,7 +102,6 @@ pub fn is_u32_supported(ipt: &IPTables) -> bool {
     match ipt.insert("raw", "PREROUTING", &rule, 1) {
         Ok(_) => {
             _ = ipt.delete("raw", "PREROUTING", &rule);
-            IS_U32_SUPPORTED.store(true, Ordering::Relaxed);
             true
         }
 

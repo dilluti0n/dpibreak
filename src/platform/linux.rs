@@ -261,8 +261,7 @@ pub fn run() -> Result<()> {
     use crate::handle_packet;
 
     let _rule = if opt::no_rules() {
-        // The user routes ClientHello to the queue; it is then
-        // checked in userspace (IS_U32_SUPPORTED stays false).
+        // The user routes ClientHello to the queue.
         info!(
             "rules: skipped (--no-rules); queue num {}, inject mark {}",
             opt::queue_num(),

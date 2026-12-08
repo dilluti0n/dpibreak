@@ -5,7 +5,6 @@ use anyhow::{Context, Result, anyhow};
 use log::{info, warn};
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::sync::atomic;
 
 mod iptables;
 
@@ -15,7 +14,6 @@ use crate::opt;
 
 const DPIBREAK_CHAIN: &str = "DPIBREAK";
 const DPIBREAK_TABLE: &str = "dpibreak";
-pub static IS_U32_SUPPORTED: atomic::AtomicBool = atomic::AtomicBool::new(false);
 
 fn exec_process(args: &[&str], input: Option<&str>) -> Result<()> {
     if args.is_empty() {
@@ -166,9 +164,6 @@ add rule inet {DPIBREAK_TABLE} FORWARD tcp dport 443 @ih,0,8 0x16 @ih,40,8 0x01 
     if let Err(e) = nft(&rule) {
         warn!("nftables: forward chain: {e}; forwarded traffic will not be handled");
     }
-
-    // clienthello filtered by nft
-    IS_U32_SUPPORTED.store(true, atomic::Ordering::Relaxed);
 
     Ok(())
 }
