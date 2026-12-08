@@ -39,10 +39,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetSystemMetrics, HICON, IDYES, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW,
     MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MESSAGEBOX_RESULT,
-    MESSAGEBOX_STYLE, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MWMO_ALERTABLE, MWMO_INPUTAVAILABLE,
-    MessageBoxW, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW,
-    PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
-    SW_SHOWNORMAL, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    MESSAGEBOX_STYLE, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MWMO_ALERTABLE,
+    MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
+    PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
+    SM_CXSMICON, SW_SHOWNORMAL, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenuEx, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_NULL,
     WM_QUERYENDSESSION, WM_QUIT, WNDCLASSW, WS_OVERLAPPED,
 };
@@ -66,21 +66,25 @@ const WM_DONE: u32 = WM_APP + 5;
 const ID_TOGGLE: usize = 1;
 const ID_UPDATE: usize = 2;
 const ID_EXIT: usize = 3;
+const ID_AUTOTTL: usize = 4;
 
 /// What runs elevated.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Job {
     On,
     Off,
     /// Off, and exit if it is done.
     Exit,
+    /// Run the service with these arguments.
+    Apply(String),
 }
 
 impl Job {
-    fn params(self) -> PCWSTR {
+    fn params(&self) -> HSTRING {
         match self {
-            Job::On => w!("/on"),
-            Job::Off | Job::Exit => w!("/off"),
+            Job::On => "/on".into(),
+            Job::Off | Job::Exit => "/off".into(),
+            Job::Apply(args) => format!("/apply {args}").into(),
         }
     }
 }
@@ -351,9 +355,11 @@ fn message(hwnd: Option<HWND>, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBO
 }
 
 fn menu(hwnd: HWND, x: i32, y: i32) {
-    let Some((checking, job, ours, running)) =
-        with_tray(|t| (t.checking, t.job, service::ours(t.scm), t.running))
-    else {
+    let Some((checking, busy_job, ours, running, args)) = with_tray(|t| {
+        let ours = service::ours(t.scm);
+        let args = service::args(t.scm);
+        (t.checking, t.job.is_some(), ours, t.running, args)
+    }) else {
         return;
     };
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
@@ -368,8 +374,13 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
         (w!("Turn on"), Job::On)
     };
     // A service of another copy is left alone.
-    let flags = busy(job.is_some() || ours == Some(false));
+    let flags = busy(busy_job || ours == Some(false));
     _ = unsafe { AppendMenuW(menu, flags, ID_TOGGLE, label) };
+    let args = args.unwrap_or_else(|| service::ARGS.into());
+    let autottl = service::has_autottl(&args);
+    let checked = if autottl { MF_CHECKED } else { MF_STRING };
+    let label = w!("Fake packets (auto TTL)");
+    _ = unsafe { AppendMenuW(menu, flags | checked, ID_AUTOTTL, label) };
     _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, None) };
     let label = if checking {
         w!("Checking for updates...")
@@ -377,7 +388,7 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
         w!("Check for updates")
     };
     _ = unsafe { AppendMenuW(menu, busy(checking), ID_UPDATE, label) };
-    _ = unsafe { AppendMenuW(menu, busy(job.is_some()), ID_EXIT, w!("Exit")) };
+    _ = unsafe { AppendMenuW(menu, busy(busy_job), ID_EXIT, w!("Exit")) };
 
     // So that the menu closes when clicked away from.
     _ = unsafe { SetForegroundWindow(hwnd) };
@@ -388,6 +399,7 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
 
     match id.0 as usize {
         ID_TOGGLE => start(hwnd, toggle),
+        ID_AUTOTTL => start(hwnd, Job::Apply(service::with_autottl(&args, !autottl))),
         ID_UPDATE if with_tray(|t| t.checking = true).is_some() => check(hwnd),
         // Off first, unless the service is not ours to turn off.
         ID_EXIT if ours == Some(true) => start(hwnd, Job::Exit),
@@ -400,11 +412,12 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
 
 /// Run `job` elevated, unless another runs.
 fn start(hwnd: HWND, job: Job) {
+    let params = job.params();
     let free = with_tray(|t| t.job.is_none() && t.job.replace(job).is_none());
     if free != Some(true) {
         return;
     }
-    match elevate(hwnd, job.params()) {
+    match elevate(hwnd, PCWSTR(params.as_ptr())) {
         Ok(Some(process)) => wait_job(hwnd, process),
         Ok(None) => {
             with_tray(|t| t.job = None);
@@ -437,9 +450,9 @@ fn wait_job(hwnd: HWND, process: HANDLE) {
     });
 }
 
-/// Run `job`, elevated with `/on` or `/off`, and return the exit
-/// code. It shows why it fails, as the tray does not.
-pub fn elevated(job: fn() -> anyhow::Result<()>, what: &str) -> i32 {
+/// Run `job`, elevated with `/on`, `/off` or `/apply`, and return
+/// the exit code. It shows why it fails, as the tray does not.
+pub fn elevated(job: impl FnOnce() -> anyhow::Result<()>, what: &str) -> i32 {
     match job() {
         Ok(()) => 0,
         Err(e) => {

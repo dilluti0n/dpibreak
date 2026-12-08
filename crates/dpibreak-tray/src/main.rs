@@ -19,11 +19,24 @@ mod update;
 
 fn main() {
     #[cfg(windows)]
-    match std::env::args_os()
-        .nth(1)
-        .as_deref()
-        .and_then(|a| a.to_str())
-    {
+    let mut args = std::env::args_os().skip(1);
+    #[cfg(windows)]
+    match args.next().as_deref().and_then(|a| a.to_str()) {
+        Some("/apply") => {
+            // Quoted again where split at spaces, as given by Job::Apply.
+            let args: Vec<String> = args
+                .map(|a| {
+                    let a = a.to_string_lossy();
+                    if a.contains([' ', '\t']) {
+                        format!("\"{a}\"")
+                    } else {
+                        a.into_owned()
+                    }
+                })
+                .collect();
+            let job = || service::apply(&args.join(" "));
+            std::process::exit(tray::elevated(job, "change the settings of"))
+        }
         Some("/update") => tray::update(),
         Some("/on") => std::process::exit(tray::elevated(service::on, "turn on")),
         Some("/off") => std::process::exit(tray::elevated(service::off, "turn off")),
