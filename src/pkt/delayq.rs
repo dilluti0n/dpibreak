@@ -10,6 +10,8 @@ use std::time::Instant;
 
 use anyhow::{Result, anyhow};
 
+use super::FlowKey;
+
 /// Packets held at once.
 const CAP: usize = 256;
 
@@ -17,7 +19,7 @@ struct Entry {
     at: Instant,
     /// Keeps the order of packets pushed with the same `at`.
     seq: u64,
-    dst: IpAddr,
+    fk: FlowKey,
     mark: u32,
     pkt: Vec<u8>,
 }
@@ -50,14 +52,14 @@ pub struct DelayQueue {
 
 impl DelayQueue {
     /// Queue a copy of `pkt` to be sent at `at`.
-    pub fn push(&mut self, at: Instant, dst: IpAddr, mark: u32, pkt: &[u8]) -> Result<()> {
+    pub(super) fn push(&mut self, at: Instant, fk: FlowKey, mark: u32, pkt: &[u8]) -> Result<()> {
         if self.heap.len() >= CAP {
             return Err(anyhow!("delay queue full"));
         }
         self.heap.push(Reverse(Entry {
             at,
             seq: self.seq,
-            dst,
+            fk,
             mark,
             pkt: pkt.to_vec(),
         }));
@@ -71,12 +73,21 @@ impl DelayQueue {
         self.heap.peek().map(|Reverse(e)| e.at)
     }
 
+    /// When the last packet of the flow `fk` is due, if any is queued.
+    pub(super) fn flow_tail(&self, fk: &FlowKey) -> Option<Instant> {
+        self.heap
+            .iter()
+            .filter(|Reverse(e)| e.fk == *fk)
+            .map(|Reverse(e)| e.at)
+            .max()
+    }
+
     /// Peek the earliest packet if its deadline has passed.
     pub fn peek_due(&self, now: Instant) -> Option<(&[u8], IpAddr, u32)> {
         self.heap
             .peek()
             .filter(|Reverse(e)| e.at <= now)
-            .map(|Reverse(e)| (e.pkt.as_slice(), e.dst, e.mark))
+            .map(|Reverse(e)| (e.pkt.as_slice(), e.fk.dst.ip(), e.mark))
     }
 
     /// Drop the earliest packet.
@@ -88,13 +99,22 @@ impl DelayQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, SocketAddr};
     use std::time::Duration;
 
-    const DST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    fn fk(sport: u16) -> FlowKey {
+        FlowKey {
+            src: SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), sport)),
+            dst: SocketAddr::from((Ipv4Addr::new(198, 51, 100, 1), 443)),
+        }
+    }
+
+    fn push_flow(dq: &mut DelayQueue, at: Instant, fk: FlowKey, byte: u8) {
+        dq.push(at, fk, 0, &[byte]).unwrap();
+    }
 
     fn push(dq: &mut DelayQueue, at: Instant, byte: u8) {
-        dq.push(at, DST, 0, &[byte]).unwrap();
+        push_flow(dq, at, fk(1), byte);
     }
 
     fn pop_all(dq: &mut DelayQueue, now: Instant) -> Vec<u8> {
@@ -138,9 +158,26 @@ mod tests {
         for _ in 0..CAP {
             push(&mut dq, t, 0);
         }
-        assert!(dq.push(t, DST, 0, &[1]).is_err());
+        assert!(dq.push(t, fk(1), 0, &[1]).is_err());
 
         dq.pop();
-        dq.push(t, DST, 0, &[1]).unwrap();
+        dq.push(t, fk(1), 0, &[1]).unwrap();
+    }
+
+    #[test]
+    fn flow_tail() {
+        let mut dq = DelayQueue::default();
+        let t = Instant::now();
+        let t1 = t + Duration::from_millis(10);
+        let t2 = t + Duration::from_millis(20);
+        push_flow(&mut dq, t2, fk(1), 0);
+        push_flow(&mut dq, t1, fk(1), 0);
+        push_flow(&mut dq, t + Duration::from_millis(30), fk(2), 0);
+
+        assert_eq!(dq.flow_tail(&fk(1)), Some(t2));
+        assert_eq!(dq.flow_tail(&fk(3)), None);
+
+        pop_all(&mut dq, t2);
+        assert_eq!(dq.flow_tail(&fk(1)), None);
     }
 }

@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU General Public License
 // along with DPIBreak. If not, see <https://www.gnu.org/licenses/>.
 
-use std::net::IpAddr;
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -32,6 +32,13 @@ pub mod fake;
 mod hoptab;
 
 pub use delayq::DelayQueue;
+
+/// One direction of a TCP connection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct FlowKey {
+    src: SocketAddr,
+    dst: SocketAddr,
+}
 
 struct PktView<'a> {
     ip: IpSlice<'a>,
@@ -65,6 +72,14 @@ impl<'a> PktView<'a> {
     #[inline]
     fn daddr(&self) -> std::net::IpAddr {
         self.ip.destination_addr()
+    }
+
+    #[inline]
+    fn flow_key(&self) -> FlowKey {
+        FlowKey {
+            src: SocketAddr::new(self.saddr(), self.tcp.source_port()),
+            dst: SocketAddr::new(self.daddr(), self.tcp.destination_port()),
+        }
     }
 }
 
@@ -154,12 +169,13 @@ fn build_segment(view: &PktView, seg: Segment, out_buf: &mut Vec<u8>) -> Result<
 /// Send `buf` now, or queue a copy on `dq` to be sent at `at`.
 fn send_at(
     at: Option<Instant>,
-    dst: IpAddr,
+    fk: FlowKey,
     mark: u32,
     buf: &[u8],
     dq: &mut DelayQueue,
 ) -> Result<()> {
-    match at.map(|at| dq.push(at, dst, mark, buf)) {
+    let dst = fk.dst.ip();
+    match at.map(|at| dq.push(at, fk, mark, buf)) {
         Some(Ok(())) => Ok(()),
         Some(Err(e)) => {
             warn!("send_at: dst={dst} pkt_len={}: {e}; sending now", buf.len());
@@ -177,11 +193,13 @@ fn send_segment(
     buf: &mut Vec<u8>,
     dq: &mut DelayQueue,
 ) -> Result<()> {
+    let fk = view.flow_key();
+
     if opt::fake() && fake::fake_clienthello(view, seg, buf)? {
-        send_at(at, view.daddr(), mark, buf, dq)?;
+        send_at(at, fk, mark, buf, dq)?;
     }
     build_segment(view, seg, buf)?;
-    send_at(at, view.daddr(), mark, buf, dq)?;
+    send_at(at, fk, mark, buf, dq)?;
 
     Ok(())
 }
@@ -271,6 +289,15 @@ pub fn handle_packet(
     dq: &mut DelayQueue,
 ) -> Result<bool> {
     let view = PktView::from_raw(pkt)?;
+    let fk = view.flow_key();
+
+    // Keep the order of the flow: what follows delayed segments goes
+    // out after them.
+    if let Some(at) = dq.flow_tail(&fk) {
+        debug!("handle_packet: {fk:?}: queued after delayed segments");
+        send_at(Some(at), fk, mark, pkt, dq)?;
+        return Ok(true);
+    }
 
     // Checked even when the kernel already filtered ClientHello:
     // nf_queue() segments a GSO skb after the rule matched, so the
