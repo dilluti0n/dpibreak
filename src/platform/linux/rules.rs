@@ -143,7 +143,9 @@ impl Drop for InstalledRules {
 pub fn ipt6_cleanup(is_ipv6: bool) -> Result<()> {
     let delete_jump = format!("-D POSTROUTING -j {DPIBREAK_CHAIN}");
 
-    _ = ipt(is_ipv6, &delete_jump);
+    // A run that was not cleaned up leaves its jump, and the next one
+    // adds another.
+    while ipt(is_ipv6, &delete_jump).is_ok() {}
     ipt(
         is_ipv6,
         &format!("-F {DPIBREAK_CHAIN}\n-X {DPIBREAK_CHAIN}"),
