@@ -36,10 +36,10 @@ version = "0.13"
 [dependencies.thiserror]
 version = "1"
 
-[dependencies.windivert-sys]
+[target.'cfg(windows)'.dependencies.windivert-sys]
 version = "0.10.0"
 
-[dependencies.windows]
+[target.'cfg(windows)'.dependencies.windows]
 version = "0.48"
 features = [
     "Devices_Custom",
