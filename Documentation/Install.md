@@ -70,9 +70,6 @@ sudo emerge --ask net-misc/dpibreak
 ```
 
 ### crates.io
-Requirements: `libnetfilter_queue` development files
-(e.g.,`libnetfilter-queue-dev` on Ubuntu/Debian).
-
 ```bash
 cargo install dpibreak
 ```
