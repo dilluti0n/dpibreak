@@ -23,6 +23,9 @@ winget install dpibreak  # Windows
 curl -fsSL https://raw.githubusercontent.com/dilluti0n/dpibreak/master/install.sh | sh   # Linux
 ```
 
+[install.sh](./install.sh) only puts `dpibreak` and its man page under
+`/usr/local`; append `-s uninstall` to `sh` to remove them.
+
 Press `Win`+`R` and type `dpibreak` on Windows, `sudo dpibreak` on
 Linux.  `dpibreak -h` for options.
 
