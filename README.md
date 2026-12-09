@@ -8,12 +8,12 @@ tiny bit of outgoing packets.
 The goal is to provide system-wide circumvention with the minimal
 configuration interface.
 
-Resource usage is minimal too. It uses [less
-memory](./Documentation/benchmark.md) than the `sudo` you run it with.
-
 All you have to do is just start the program, and it will start
 working. If the bypass doesn't work, you can try applying other flags
 like `-o 0,5 -a`.
+
+Resource usage is minimal too. It uses [less
+memory](./Documentation/benchmark.md) than the `sudo` you run it with.
 
 ```powershell
 winget install dpibreak  # Windows
