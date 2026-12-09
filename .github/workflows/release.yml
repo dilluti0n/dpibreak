@@ -146,6 +146,7 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             upload/*.tar.gz
+            upload/*.tar.xz
             upload/*.zip
             upload/*-setup.exe
             upload/*-unsigned.apk
