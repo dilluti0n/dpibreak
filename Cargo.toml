@@ -56,7 +56,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",
 ] }
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
 
 [profile.release]
