@@ -9,16 +9,19 @@ use crate::log::LogLevel;
 use crate::platform;
 
 #[derive(Copy, Clone, PartialEq)]
-pub struct Segment(pub u32, pub u32);
+pub struct Segment {
+    pub start: u32,
+    /// None for the end of the payload.
+    pub end: Option<u32>,
+}
 
 impl std::fmt::Display for Segment {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let end = if self.1 == u32::MAX {
-            "end".to_string()
-        } else {
-            self.1.to_string()
+        let end = match self.end {
+            Some(end) => end.to_string(),
+            None => "end".to_string(),
         };
-        write!(f, "[{},{})", self.0, end)
+        write!(f, "[{},{})", self.start, end)
     }
 }
 
@@ -72,7 +75,7 @@ pub struct SegmentOrder {
 }
 
 impl SegmentOrder {
-    /// Parse 5,1,0,3 to (5, u32::MAX), (1, 3), (0, 1), (3, 5).
+    /// Parse 5,1,0,3 to [5,end), [1,3), [0,1), [3,5).
     pub fn new(s: &str) -> Result<Self> {
         let mut points: Vec<u32> = s
             .split(',')
@@ -94,8 +97,14 @@ impl SegmentOrder {
 
         let sorted_ranges: Vec<Segment> = points
             .windows(2)
-            .map(|w| Segment(w[0], w[1]))
-            .chain(std::iter::once(Segment(*points.last().unwrap(), u32::MAX)))
+            .map(|w| Segment {
+                start: w[0],
+                end: Some(w[1]),
+            })
+            .chain(std::iter::once(Segment {
+                start: *points.last().unwrap(),
+                end: None,
+            }))
             .collect();
 
         let segments = order
@@ -103,7 +112,7 @@ impl SegmentOrder {
             .map(|&p| {
                 sorted_ranges
                     .iter()
-                    .find(|&&Segment(start, _)| start == p)
+                    .find(|seg| seg.start == p)
                     .copied()
                     .ok_or_else(|| anyhow!("--segment-order: internal error"))
             })

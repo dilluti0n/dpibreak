@@ -171,19 +171,15 @@ fn send_segment(
 fn send_split(view: &PktView, order: &[opt::Segment], mark: u32, buf: &mut Vec<u8>) -> Result<()> {
     let payload_len = view.tcp.payload().len() as u32;
 
-    for &opt::Segment(start, end) in order {
+    for &opt::Segment { start, end } in order {
         if start >= payload_len {
             warn!(
                 "send_split: segment {} exceeds payload len {payload_len}, skipping",
-                opt::Segment(start, end)
+                opt::Segment { start, end }
             );
             continue;
         }
-        let end = if end == u32::MAX || end > payload_len {
-            None
-        } else {
-            Some(end)
-        };
+        let end = end.filter(|&end| end <= payload_len);
         send_segment(view, start, end, mark, buf)?;
         if end.is_some() {
             std::thread::sleep(std::time::Duration::from_millis(opt::delay_ms()));
