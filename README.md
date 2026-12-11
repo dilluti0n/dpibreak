@@ -1,4 +1,4 @@
-# <img src="https://dilluti0n.com/dpibreak/icon_origin.png" alt="" width=32> DPIBreak
+# <img src="https://dilluti0n.com/dpibreak/icon.svg" alt="" width=32> DPIBreak
 
 [![GitHub Release](https://img.shields.io/github/v/release/dilluti0n/dpibreak)](https://github.com/dilluti0n/dpibreak/releases)
 
