@@ -3,7 +3,7 @@
 
 # DPIBreak install script
 # CHANGELOG:
-# v1.5 - Support aarch64
+# v1.5 - Support aarch64 and remove unused compat fallback
 # v1.4 - Support for new tarball/exdir naming (since DPIBreak v0.6.2)
 # v1.3 - Fix to prevent tarball fetch and install logs from appearing during uninstallation
 # v1.2 - Remove -v on tar, fix/add logs and add SVERSION variable
@@ -104,13 +104,6 @@ do_install() {
     curl -fsSL --retry 3 --connect-timeout 5 -o "$TARBALL" "$URI" \
         || die Failed to download $URI
     tar -xzf "$TARBALL"
-
-    if ! cd "$EXDIR"; then
-        echo Tarball might be older than v0.6.2. Falling back to legacy path... >&2
-        EXDIR_LEGACY="$PROJECT-${TAG#v}-$ARCH-unknown-linux-musl"
-        cd "$EXDIR_LEGACY" || die Failed to enter directory: both $EXDIR \
-                                  and legacy $EXDIR_LEGACY
-    fi
 
     do_sudo install -Dm755 "$PROG" "$PREFIX/bin/$PROG"
     do_sudo install -Dm644 "$MAN"  "$MANPREFIX/man1/$MAN"
