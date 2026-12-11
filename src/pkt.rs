@@ -159,6 +159,7 @@ fn send_segment(view: &PktView, seg: Segment, mark: u32, buf: &mut Vec<u8>) -> R
 
 fn send_split(view: &PktView, order: &[Segment], mark: u32, buf: &mut Vec<u8>) -> Result<()> {
     let payload_len = view.tcp.payload().len() as u32;
+    let mut sent = false;
 
     for &Segment { start, end } in order {
         if start >= payload_len {
@@ -169,10 +170,11 @@ fn send_split(view: &PktView, order: &[Segment], mark: u32, buf: &mut Vec<u8>) -
             continue;
         }
         let end = end.filter(|&end| end <= payload_len);
-        send_segment(view, Segment { start, end }, mark, buf)?;
-        if end.is_some() {
+        if sent {
             std::thread::sleep(std::time::Duration::from_millis(opt::delay_ms()));
         }
+        send_segment(view, Segment { start, end }, mark, buf)?;
+        sent = true;
     }
 
     debug!(
