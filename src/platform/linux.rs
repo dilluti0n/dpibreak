@@ -8,6 +8,7 @@ use std::{
     os::fd::{AsRawFd, OwnedFd},
     path::{Path, PathBuf},
     sync::LazyLock,
+    time::Instant,
 };
 
 use anyhow::{Context, Result};
@@ -285,6 +286,7 @@ pub fn run() -> Result<()> {
         None
     };
     let mut buf = Vec::<u8>::with_capacity(PACKET_SIZE_CAP);
+    let mut dq = pkt::DelayQueue::default();
 
     let mut fds = [
         libc::pollfd {
@@ -307,7 +309,13 @@ pub fn run() -> Result<()> {
     crate::splash!("{}", super::MESSAGE_AT_RUN);
 
     loop {
-        libc_s::poll(&mut fds, -1)?;
+        // Round up, or poll would return early and spin until the
+        // packet is due.
+        let timeout = dq.next_at().map_or(-1, |at| {
+            let d = at.saturating_duration_since(Instant::now());
+            d.as_micros().div_ceil(1000).try_into().unwrap_or(i32::MAX)
+        });
+        libc_s::poll(&mut fds, timeout)?;
 
         let is_intr: bool = fds[0].revents & libc::POLLIN != 0;
         let q_ready: bool = fds[1].revents & libc::POLLIN != 0;
@@ -332,6 +340,7 @@ pub fn run() -> Result<()> {
                     &msg.get_payload(),
                     msg.get_nfmark(),
                     &mut buf,
+                    &mut dq,
                     handled => nfq::Verdict::Drop,
                     rejected => nfq::Verdict::Accept,
                 );
@@ -339,6 +348,14 @@ pub fn run() -> Result<()> {
                 msg.set_verdict(verdict);
                 q.verdict(msg)?;
             }
+        }
+
+        let now = Instant::now();
+        while let Some((pkt, dst, mark)) = dq.peek_due(now) {
+            if let Err(e) = send_to_raw(pkt, dst, mark) {
+                warn!("send_to_raw: {e}");
+            }
+            dq.pop();
         }
     }
 

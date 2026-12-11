@@ -22,8 +22,9 @@ pub mod update;
 use crate::{opt, pkt};
 use anyhow::{Context, Result, bail};
 use log::{debug, info, warn};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::thread;
+use std::time::Instant;
 use windivert::prelude::{WinDivertError, WinDivertRecvError, WinDivertShutdownMode};
 use windivert::{WinDivert, layer::NetworkLayer, prelude};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
@@ -114,6 +115,41 @@ fn send_to_raw_1(pkt: &[u8]) -> Result<()> {
 
 pub fn send_to_raw(pkt: &[u8], _dst: std::net::IpAddr, _mark: u32) -> Result<()> {
     send_to_raw_1(pkt)
+}
+
+#[derive(Default)]
+struct DelayState {
+    dq: pkt::DelayQueue,
+    stop: bool,
+}
+
+/// Packets to be sent later, shared with the thread that sends them.
+#[derive(Default)]
+struct Delayed {
+    state: Mutex<DelayState>,
+    /// Notified when a packet is queued or the thread is to stop.
+    cv: Condvar,
+}
+
+/// Send the packets on `d` when due, until told to stop.
+fn send_delayed(d: &Delayed) {
+    let mut st = d.state.lock().expect("mutex poisoned");
+    while !st.stop {
+        let now = Instant::now();
+        while let Some((pkt, _, _)) = st.dq.peek_due(now) {
+            if let Err(e) = send_to_raw_1(pkt) {
+                warn!("send_to_raw: {e}");
+            }
+            st.dq.pop();
+        }
+        st = match st.dq.next_at() {
+            Some(at) => {
+                let timeout = at.saturating_duration_since(Instant::now());
+                d.cv.wait_timeout(st, timeout).expect("mutex poisoned").0
+            }
+            None => d.cv.wait(st).expect("mutex poisoned"),
+        };
+    }
 }
 
 macro_rules! recv_loop {
@@ -266,19 +302,34 @@ pub fn run() -> Result<()> {
         prelude::WinDivertFlags::new(),
     )?;
 
+    let delayed = Arc::new(Delayed::default());
+    let delay_thread = {
+        let d = delayed.clone();
+        thread::spawn(move || send_delayed(&d))
+    };
+
     service::set_running();
     crate::splash!("{}", super::MESSAGE_AT_RUN);
 
     recv_loop!(divert, pkt => {
+        let mut st = delayed.state.lock().expect("mutex poisoned");
         crate::handle_packet!(
             &pkt.data,
             0,
             &mut buf,
+            &mut st.dq,
             handled => {},
             rejected => send_to_raw_1(&pkt.data)?
-        )
+        );
+        drop(st);
+        delayed.cv.notify_one();
     });
     drop(divert);
+    delayed.state.lock().expect("mutex poisoned").stop = true;
+    delayed.cv.notify_one();
+    if delay_thread.join().is_err() {
+        warn!("join for delay thread failed: thread paniced");
+    }
     if let Some(jh) = sniff_thread
         && jh.join().is_err()
     {

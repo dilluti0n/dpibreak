@@ -15,17 +15,30 @@
 // You should have received a copy of the GNU General Public License
 // along with DPIBreak. If not, see <https://www.gnu.org/licenses/>.
 
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
 use anyhow::Result;
 use anyhow::anyhow;
 use etherparse::{IpSlice, TcpSlice};
 use log::{debug, warn};
 
-use crate::opt;
+use crate::opt::{self, Segment};
 use crate::platform;
 use crate::tls;
 
+mod delayq;
 pub mod fake;
 mod hoptab;
+
+pub use delayq::DelayQueue;
+
+/// One direction of a TCP connection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct FlowKey {
+    src: SocketAddr,
+    dst: SocketAddr,
+}
 
 struct PktView<'a> {
     ip: IpSlice<'a>,
@@ -59,6 +72,14 @@ impl<'a> PktView<'a> {
     #[inline]
     fn daddr(&self) -> std::net::IpAddr {
         self.ip.destination_addr()
+    }
+
+    #[inline]
+    fn flow_key(&self) -> FlowKey {
+        FlowKey {
+            src: SocketAddr::new(self.saddr(), self.tcp.source_port()),
+            dst: SocketAddr::new(self.daddr(), self.tcp.destination_port()),
+        }
     }
 }
 
@@ -141,53 +162,74 @@ fn build_packet(
     Ok(())
 }
 
-fn build_segment(
-    view: &PktView,
-    start: u32,
-    end: Option<u32>,
-    out_buf: &mut Vec<u8>,
+fn build_segment(view: &PktView, seg: Segment, out_buf: &mut Vec<u8>) -> Result<()> {
+    build_packet(view, seg.start, seg.end, out_buf, None, None, None)
+}
+
+/// Send `buf` now, or queue a copy on `dq` to be sent at `at`.
+fn send_at(
+    at: Option<Instant>,
+    fk: FlowKey,
+    mark: u32,
+    buf: &[u8],
+    dq: &mut DelayQueue,
 ) -> Result<()> {
-    build_packet(view, start, end, out_buf, None, None, None)
+    let dst = fk.dst.ip();
+    match at.map(|at| dq.push(at, fk, mark, buf)) {
+        Some(Ok(())) => Ok(()),
+        Some(Err(e)) => {
+            warn!("send_at: dst={dst} pkt_len={}: {e}; sending now", buf.len());
+            platform::send_to_raw(buf, dst, mark)
+        }
+        None => platform::send_to_raw(buf, dst, mark),
+    }
 }
 
 fn send_segment(
     view: &PktView,
-    start: u32,
-    end: Option<u32>,
+    seg: Segment,
     mark: u32,
+    at: Option<Instant>,
     buf: &mut Vec<u8>,
+    dq: &mut DelayQueue,
 ) -> Result<()> {
-    use platform::send_to_raw;
+    let fk = view.flow_key();
 
-    if opt::fake() && fake::fake_clienthello(view, start, end, buf)? {
-        send_to_raw(buf, view.daddr(), mark)?;
+    if opt::fake() && fake::fake_clienthello(view, seg, buf)? {
+        send_at(at, fk, mark, buf, dq)?;
     }
-    build_segment(view, start, end, buf)?;
-    send_to_raw(buf, view.daddr(), mark)?;
+    build_segment(view, seg, buf)?;
+    send_at(at, fk, mark, buf, dq)?;
 
     Ok(())
 }
 
-fn send_split(view: &PktView, order: &[opt::Segment], mark: u32, buf: &mut Vec<u8>) -> Result<()> {
+/// Send the segments of `view` in `order`, `--delay-ms` apart. Those
+/// after the first delay are queued on `dq`.
+fn send_split(
+    view: &PktView,
+    order: &[Segment],
+    mark: u32,
+    buf: &mut Vec<u8>,
+    dq: &mut DelayQueue,
+) -> Result<()> {
     let payload_len = view.tcp.payload().len() as u32;
+    let delay = Duration::from_millis(opt::delay_ms());
+    let now = Instant::now();
+    let mut at = None;
 
-    for &opt::Segment(start, end) in order {
+    for &Segment { start, end } in order {
         if start >= payload_len {
             warn!(
                 "send_split: segment {} exceeds payload len {payload_len}, skipping",
-                opt::Segment(start, end)
+                Segment { start, end }
             );
             continue;
         }
-        let end = if end == u32::MAX || end > payload_len {
-            None
-        } else {
-            Some(end)
-        };
-        send_segment(view, start, end, mark, buf)?;
-        if end.is_some() {
-            std::thread::sleep(std::time::Duration::from_millis(opt::delay_ms()));
-        }
+        let end = end.filter(|&end| end <= payload_len);
+        at = Some(at.map_or(now, |at| at + delay));
+        let seg = Segment { start, end };
+        send_segment(view, seg, mark, at.filter(|&at| at > now), buf, dq)?;
     }
 
     debug!(
@@ -238,9 +280,24 @@ pub fn put_hop(pkt: &[u8]) {
 }
 
 /// Return Ok(true) if packet is handled. `mark` is the firewall mark of
-/// `pkt`, kept on the packets sent in its place.
-pub fn handle_packet(pkt: &[u8], mark: u32, buf: &mut Vec<u8>) -> Result<bool> {
+/// `pkt`, kept on the packets sent in its place. Packets to be sent
+/// later are queued on `dq`.
+pub fn handle_packet(
+    pkt: &[u8],
+    mark: u32,
+    buf: &mut Vec<u8>,
+    dq: &mut DelayQueue,
+) -> Result<bool> {
     let view = PktView::from_raw(pkt)?;
+    let fk = view.flow_key();
+
+    // Keep the order of the flow: what follows delayed segments goes
+    // out after them.
+    if let Some(at) = dq.flow_tail(&fk) {
+        debug!("handle_packet: {fk:?}: queued after delayed segments");
+        send_at(Some(at), fk, mark, pkt, dq)?;
+        return Ok(true);
+    }
 
     // Checked even when the kernel already filtered ClientHello:
     // nf_queue() segments a GSO skb after the rule matched, so the
@@ -252,15 +309,15 @@ pub fn handle_packet(pkt: &[u8], mark: u32, buf: &mut Vec<u8>) -> Result<bool> {
     // TODO: if clienthello packet has been (unlikely) fragmented,
     // we should find the second part and drop, reassemble it here.
 
-    send_split(&view, opt::segment_order().segments(), mark, buf)?;
+    send_split(&view, opt::segment_order().segments(), mark, buf, dq)?;
 
     Ok(true)
 }
 
 #[macro_export]
 macro_rules! handle_packet {
-    ($bytes:expr, $mark:expr, $buf:expr, handled => $on_handled:expr, rejected => $on_rejected:expr $(,)?) => {{
-        match $crate::pkt::handle_packet($bytes, $mark, $buf) {
+    ($bytes:expr, $mark:expr, $buf:expr, $dq:expr, handled => $on_handled:expr, rejected => $on_rejected:expr $(,)?) => {{
+        match $crate::pkt::handle_packet($bytes, $mark, $buf, $dq) {
             Ok(true) => $on_handled,
             Ok(false) => $on_rejected,
             Err(e) => {
