@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use anyhow::Result;
 use log::{debug, warn};
 
-use crate::opt;
+use crate::opt::{self, Segment};
 use crate::pkt::hoptab;
 
 use super::PktView;
@@ -109,8 +109,7 @@ fn daddr_hop(view: &PktView) -> hoptab::HopResult<u8> {
 /// 0).
 pub(super) fn fake_clienthello(
     view: &PktView,
-    start: u32,
-    end: Option<u32>,
+    seg: Segment,
     out_buf: &mut Vec<u8>,
 ) -> Result<bool> {
     let tcp_checksum = opt::fake_badsum().then_some(0);
@@ -139,6 +138,7 @@ pub(super) fn fake_clienthello(
 
     let fake_payload = FAKE_TLS_CLIENTHELLO.as_slice();
     let fake_len = fake_payload.len() as u32;
+    let Segment { start, end } = seg;
     if start >= fake_len {
         debug!("fake: segment start {start} beyond fake payload ({fake_len}); skip");
         return Ok(false);

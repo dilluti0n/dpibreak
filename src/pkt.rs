@@ -20,7 +20,7 @@ use anyhow::anyhow;
 use etherparse::{IpSlice, TcpSlice};
 use log::{debug, warn};
 
-use crate::opt;
+use crate::opt::{self, Segment};
 use crate::platform;
 use crate::tls;
 
@@ -141,46 +141,35 @@ fn build_packet(
     Ok(())
 }
 
-fn build_segment(
-    view: &PktView,
-    start: u32,
-    end: Option<u32>,
-    out_buf: &mut Vec<u8>,
-) -> Result<()> {
-    build_packet(view, start, end, out_buf, None, None, None)
+fn build_segment(view: &PktView, seg: Segment, out_buf: &mut Vec<u8>) -> Result<()> {
+    build_packet(view, seg.start, seg.end, out_buf, None, None, None)
 }
 
-fn send_segment(
-    view: &PktView,
-    start: u32,
-    end: Option<u32>,
-    mark: u32,
-    buf: &mut Vec<u8>,
-) -> Result<()> {
+fn send_segment(view: &PktView, seg: Segment, mark: u32, buf: &mut Vec<u8>) -> Result<()> {
     use platform::send_to_raw;
 
-    if opt::fake() && fake::fake_clienthello(view, start, end, buf)? {
+    if opt::fake() && fake::fake_clienthello(view, seg, buf)? {
         send_to_raw(buf, view.daddr(), mark)?;
     }
-    build_segment(view, start, end, buf)?;
+    build_segment(view, seg, buf)?;
     send_to_raw(buf, view.daddr(), mark)?;
 
     Ok(())
 }
 
-fn send_split(view: &PktView, order: &[opt::Segment], mark: u32, buf: &mut Vec<u8>) -> Result<()> {
+fn send_split(view: &PktView, order: &[Segment], mark: u32, buf: &mut Vec<u8>) -> Result<()> {
     let payload_len = view.tcp.payload().len() as u32;
 
-    for &opt::Segment { start, end } in order {
+    for &Segment { start, end } in order {
         if start >= payload_len {
             warn!(
                 "send_split: segment {} exceeds payload len {payload_len}, skipping",
-                opt::Segment { start, end }
+                Segment { start, end }
             );
             continue;
         }
         let end = end.filter(|&end| end <= payload_len);
-        send_segment(view, start, end, mark, buf)?;
+        send_segment(view, Segment { start, end }, mark, buf)?;
         if end.is_some() {
             std::thread::sleep(std::time::Duration::from_millis(opt::delay_ms()));
         }
