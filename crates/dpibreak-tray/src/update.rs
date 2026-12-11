@@ -1,18 +1,26 @@
 // SPDX-FileCopyrightText: 2026 Dilluti0n <hskimse1@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `--update`: update the installed copy to the latest release.
+//! Update the installed copy to the latest release.
 //!
 //! The signed sha256sum.txt of the latest release names the installer
 //! and its hash, so one signature check covers both the version and the
 //! file. This follows the updater of WireGuard for Windows.
+//!
+//! The tray checks for an update without elevation, and runs itself
+//! elevated with `/update` to install it, which checks again.
 
-use super::gpg;
+use crate::gpg;
 use anyhow::{Context, Result, bail, ensure};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::ERROR_SUCCESS;
-use windows::Win32::Networking::WinHttp::*;
+use windows::Win32::Networking::WinHttp::{
+    INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -30,12 +38,10 @@ const UNINSTALL_KEY: PCWSTR = w!(
 const LIST_LIMIT: usize = 64 * 1024;
 const SETUP_LIMIT: usize = 64 * 1024 * 1024;
 
-/// Returns whether the installer runs, in which case this process must
-/// exit for it to replace dpibreak.exe.
-pub fn run() -> Result<bool> {
-    let ours = env!("CARGO_PKG_VERSION");
+pub const OURS: &str = env!("CARGO_PKG_VERSION");
 
-    println!("Checking for update...");
+/// The installer of the latest release, if it is newer than this.
+pub fn check() -> Result<Option<Setup>> {
     let list = get(
         &format!("{REPO}/releases/latest/download/{LIST}"),
         LIST_LIMIT,
@@ -50,19 +56,17 @@ pub fn run() -> Result<bool> {
     let Some(setup) = find_setup(list)? else {
         bail!("no installer in the latest release");
     };
-    if !newer(&setup.version, ours) {
-        println!("DPIBreak v{ours} is up to date.");
-        return Ok(false);
-    }
-    println!("DPIBreak v{} is available.", setup.version);
+    Ok(newer(&setup.version, OURS).then_some(setup))
+}
 
-    if !installed()? {
-        println!("This copy was not installed with the installer; get the new one from");
-        println!("https://github.com{REPO}/releases/latest");
-        return Ok(false);
-    }
+/// Download `setup` and start it.
+pub fn install(setup: &Setup) -> Result<()> {
+    ensure!(
+        installed()?,
+        "this copy was not installed with the installer; get the new one from \
+         https://github.com{REPO}/releases/latest"
+    );
 
-    println!("Downloading {}...", setup.name);
     let data = get(
         &format!("{REPO}/releases/download/v{}/{}", setup.version, setup.name),
         SETUP_LIMIT,
@@ -77,7 +81,7 @@ pub fn run() -> Result<bool> {
     // that no one changes it or puts a DLL beside it before it runs.
     let dir = std::env::current_exe()?
         .parent()
-        .context("dpibreak.exe has no directory")?
+        .context("dpibreak-tray.exe has no directory")?
         .join("update");
     match std::fs::remove_dir_all(&dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -92,14 +96,12 @@ pub fn run() -> Result<bool> {
         .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
         .spawn()
         .with_context(|| format!("cannot run {}", path.display()))?;
-
-    println!("Installing DPIBreak v{}...", setup.version);
-    Ok(true)
+    Ok(())
 }
 
-struct Setup {
+pub struct Setup {
     name: String,
-    version: String,
+    pub version: String,
     sha256: Vec<u8>,
 }
 
@@ -166,8 +168,7 @@ fn newer(candidate: &str, ours: &str) -> bool {
     }
 }
 
-/// Whether this dpibreak.exe is the one the installer put, rather than
-/// a portable copy.
+/// Whether this is the copy the installer put.
 fn installed() -> Result<bool> {
     let mut buf = [0u16; 1024];
     let mut len = std::mem::size_of_val(&buf) as u32;
@@ -222,7 +223,7 @@ impl Drop for Internet {
 /// GET `path` from [`HOST`], following redirects, and return the body
 /// if it is no longer than `limit`.
 fn get(path: &str, limit: usize) -> Result<Vec<u8>> {
-    let agent = HSTRING::from(format!("DPIBreak/{}", env!("CARGO_PKG_VERSION")));
+    let agent = HSTRING::from(format!("DPIBreak/{OURS}"));
     // The automatic proxy needs Windows 8.1.
     let session = Internet::new(
         unsafe {
