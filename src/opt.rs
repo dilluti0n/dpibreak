@@ -95,26 +95,16 @@ impl SegmentOrder {
             return Err(anyhow!("--segment-order: must contain 0"));
         }
 
-        let sorted_ranges: Vec<Segment> = points
-            .windows(2)
-            .map(|w| Segment {
-                start: w[0],
-                end: Some(w[1]),
-            })
-            .chain(std::iter::once(Segment {
-                start: *points.last().unwrap(),
-                end: None,
-            }))
-            .collect();
-
         let segments = order
             .iter()
-            .map(|&p| {
-                sorted_ranges
-                    .iter()
-                    .find(|seg| seg.start == p)
-                    .copied()
-                    .ok_or_else(|| anyhow!("--segment-order: internal error"))
+            .map(|&start| {
+                let i = points
+                    .binary_search(&start)
+                    .map_err(|_| anyhow!("--segment-order: internal error"))?;
+                Ok(Segment {
+                    start,
+                    end: points.get(i + 1).copied(),
+                })
             })
             .collect::<Result<Vec<_>>>()?;
 
