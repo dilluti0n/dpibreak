@@ -86,5 +86,97 @@ pub fn bench_hoptab_usecase(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_hoptab_operations, bench_hoptab_usecase);
+/// The table after a while: every slot has been used. Each iteration
+/// is one connection: its SYN/ACK, `noise` SYN/ACKs from other
+/// servers, then the lookup for its ClientHello.
+pub fn bench_hoptab_steady(c: &mut Criterion) {
+    let mut group = c.benchmark_group("HopTab_Steady");
+    let ip = |n: u32| IpAddr::V4(Ipv4Addr::from(n));
+
+    for &noise in &[0u32, 4, 16, 64] {
+        reset();
+        let mut n = 0u32;
+        for _ in 0..4096 {
+            put(ip(n), 1);
+            n += 1;
+        }
+
+        group.bench_function(BenchmarkId::new("put_noise_find", noise), |b| {
+            b.iter(|| {
+                let origin = ip(n);
+                put(black_box(origin), 1);
+                for k in 1..=noise {
+                    put(black_box(ip(n + k)), 1);
+                }
+                n += noise + 1;
+                _ = black_box(find(black_box(origin)));
+            })
+        });
+    }
+
+    reset();
+    for n in 0..4096 {
+        put(ip(n), 1);
+    }
+    group.bench_function("find_miss", |b| {
+        b.iter(|| {
+            _ = black_box(find(black_box(ip(u32::MAX))));
+        })
+    });
+
+    group.finish();
+}
+
+/// Like [`bench_hoptab_steady`], but the connections go to a fixed set
+/// of servers in random order, so an address is often in the table
+/// already.
+pub fn bench_hoptab_repeat(c: &mut Criterion) {
+    const SEQ_LEN: usize = 1 << 14;
+
+    let mut group = c.benchmark_group("HopTab_Repeat");
+
+    for &servers in &[64usize, 256] {
+        let mut seed = 0xC0FFEE_u64;
+        let ips: Vec<IpAddr> = (0..servers)
+            .map(|_| IpAddr::V4(Ipv4Addr::from(xorshift64(&mut seed) as u32)))
+            .collect();
+        let seq: Vec<IpAddr> = (0..SEQ_LEN)
+            .map(|_| ips[(xorshift64(&mut seed) >> 20) as usize % servers])
+            .collect();
+
+        for &noise in &[0usize, 4] {
+            reset();
+            for n in 0..4096 {
+                put(IpAddr::V4(Ipv4Addr::from(n)), 1);
+            }
+            for &ip in &seq {
+                put(ip, 1);
+            }
+
+            let mut i = 0;
+            let id = BenchmarkId::new(format!("{servers}_servers"), noise);
+            group.bench_function(id, |b| {
+                b.iter(|| {
+                    let origin = seq[i % SEQ_LEN];
+                    put(black_box(origin), 1);
+                    for k in 1..=noise {
+                        put(black_box(seq[(i + k) % SEQ_LEN]), 1);
+                    }
+                    i += noise + 1;
+                    _ = black_box(find(black_box(origin)));
+                })
+            });
+        }
+    }
+
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_hoptab_operations,
+    bench_hoptab_usecase,
+    bench_hoptab_steady,
+    bench_hoptab_repeat
+);
 criterion_main!(benches);
