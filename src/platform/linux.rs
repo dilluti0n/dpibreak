@@ -237,6 +237,16 @@ fn open_rxring() -> Result<rxring::RxRing> {
     Ok(rx)
 }
 
+/// Put the hop of every SYN/ACK in the ring.
+fn drain_rxring(rx: &mut rxring::RxRing) {
+    while let Some(pkt) = rx.current_packet() {
+        match pkt.net() {
+            Ok(p) => pkt::put_hop(p),
+            Err(e) => warn!("Failed to recv from rxring: {e}"),
+        };
+    }
+}
+
 /// open signalfd for SIGINT and SIGTERM
 fn open_signalfd() -> Result<OwnedFd> {
     use libc::*;
@@ -318,16 +328,17 @@ pub fn run() -> Result<()> {
         }
 
         if rx_ready && let Some(ref mut rx) = rx {
-            while let Some(pkt) = rx.current_packet() {
-                match pkt.net() {
-                    Ok(p) => pkt::put_hop(p),
-                    Err(e) => warn!("Failed to recv from rxring: {e}"),
-                };
-            }
+            drain_rxring(rx);
         }
 
         if q_ready {
             while let Ok(mut msg) = q.recv() {
+                // The SYN/ACK reaches the ring before its ClientHello
+                // is queued, maybe after the drain above.
+                if let Some(ref mut rx) = rx {
+                    drain_rxring(rx);
+                }
+
                 let verdict = handle_packet!(
                     &msg.get_payload(),
                     msg.get_nfmark(),
