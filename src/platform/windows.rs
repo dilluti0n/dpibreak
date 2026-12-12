@@ -23,7 +23,6 @@ use crate::{opt, pkt};
 use anyhow::{Context, Result, bail};
 use log::{debug, info, warn};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
-use std::thread;
 use windivert::prelude::{WinDivertError, WinDivertRecvError, WinDivertShutdownMode};
 use windivert::{WinDivert, layer::NetworkLayer, prelude};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
@@ -243,33 +242,33 @@ pub fn run() -> Result<()> {
 
     let mut buf = Vec::<u8>::with_capacity(super::PACKET_SIZE_CAP);
 
-    let sniff_thread = if opt::fake_autottl() {
-        let handle = open_recv_handle(
-            "!outbound and tcp and tcp.SrcPort == 443 and tcp.Syn and tcp.Ack",
-            prelude::WinDivertFlags::new().set_sniff(),
-        )?;
-        Some(thread::spawn(move || {
-            recv_loop!(handle, pkt => pkt::put_hop(&pkt.data));
-        }))
+    const CLIENTHELLO: &str = concat!(
+        "outbound and tcp and tcp.DstPort == 443",
+        " ",
+        "and tcp.Payload[0] == 22",
+        " ",
+        "and tcp.Payload[5] == 1 and !impostor"
+    );
+    // The WinDivert sniff handle does not guarantee ordering, so to
+    // make sure the ClientHello of a connection comes after its
+    // SYN/ACK, we must use the same recv handle.
+    const SYNACK: &str = "inbound and tcp and tcp.SrcPort == 443 and tcp.Syn and tcp.Ack";
+    let filter = if opt::fake_autottl() {
+        format!("({CLIENTHELLO}) or ({SYNACK})")
     } else {
-        None
+        CLIENTHELLO.to_string()
     };
-
-    let divert = open_recv_handle(
-        concat!(
-            "outbound and tcp and tcp.DstPort == 443",
-            " ",
-            "and tcp.Payload[0] == 22",
-            " ",
-            "and tcp.Payload[5] == 1 and !impostor"
-        ),
-        prelude::WinDivertFlags::new(),
-    )?;
+    let divert = open_recv_handle(&filter, prelude::WinDivertFlags::new())?;
 
     service::set_running();
     crate::splash!("{}", super::MESSAGE_AT_RUN);
 
     recv_loop!(divert, pkt => {
+        if !pkt.address.outbound() {
+            pkt::put_hop(&pkt.data);
+            divert.send(&pkt)?;
+            continue;
+        }
         crate::handle_packet!(
             &pkt.data,
             0,
@@ -279,11 +278,6 @@ pub fn run() -> Result<()> {
         )
     });
     drop(divert);
-    if let Some(jh) = sniff_thread
-        && jh.join().is_err()
-    {
-        warn!("join for sniff thread failed: thread paniced");
-    }
     cleanup_all();
     close_send_handle();
     if let Err(e) = windivert::WinDivert::uninstall() {
