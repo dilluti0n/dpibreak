@@ -3,16 +3,9 @@
 
 #![cfg(feature = "bench")]
 
-use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
 use std::net::{IpAddr, Ipv4Addr};
-
-#[macro_use]
-#[path = "../src/log.rs"]
-mod log;
-
-#[path = "../src/opt.rs"]
-mod opt;
 
 #[path = "../src/pkt/hoptab.rs"]
 pub mod hoptab;
