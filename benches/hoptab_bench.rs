@@ -86,5 +86,51 @@ pub fn bench_hoptab_usecase(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_hoptab_operations, bench_hoptab_usecase);
+/// The table after a while: every slot has been used. Each iteration
+/// is one connection: its SYN/ACK, `noise` SYN/ACKs from other
+/// servers, then the lookup for its ClientHello.
+pub fn bench_hoptab_steady(c: &mut Criterion) {
+    let mut group = c.benchmark_group("HopTab_Steady");
+    let ip = |n: u32| IpAddr::V4(Ipv4Addr::from(n));
+
+    for &noise in &[0u32, 4, 16, 64] {
+        reset();
+        let mut n = 0u32;
+        for _ in 0..4096 {
+            put(ip(n), 1);
+            n += 1;
+        }
+
+        group.bench_function(BenchmarkId::new("put_noise_find", noise), |b| {
+            b.iter(|| {
+                let origin = ip(n);
+                put(black_box(origin), 1);
+                for k in 1..=noise {
+                    put(black_box(ip(n + k)), 1);
+                }
+                n += noise + 1;
+                _ = black_box(find(black_box(origin)));
+            })
+        });
+    }
+
+    reset();
+    for n in 0..4096 {
+        put(ip(n), 1);
+    }
+    group.bench_function("find_miss", |b| {
+        b.iter(|| {
+            _ = black_box(find(black_box(ip(u32::MAX))));
+        })
+    });
+
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_hoptab_operations,
+    bench_hoptab_usecase,
+    bench_hoptab_steady
+);
 criterion_main!(benches);
