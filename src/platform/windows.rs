@@ -176,38 +176,33 @@ pub fn install_ctrl_handler() {
 /// Touch windivert service to avoid Error 1058 on WinDivertOpen()
 /// See https://github.com/basil00/WinDivert/issues/406
 fn touch_windivert() {
+    _ = touch_windivert_1();
+}
+
+fn touch_windivert_1() -> windows::core::Result<()> {
     use windows::Win32::System::Services::*;
-    use windows::core::w;
 
-    unsafe {
-        match OpenSCManagerW(None, None, SC_MANAGER_CONNECT) {
-            Ok(scm) => {
-                match OpenServiceW(scm, w!("WinDivert"), SERVICE_QUERY_STATUS) {
-                    Ok(svc) => {
-                        info!("Touched WinDivert service");
+    let scm = unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT) }
+        .inspect_err(|e| debug!("OpenSCManager failed: {:?}", e))?;
+    let svc = unsafe { OpenServiceW(scm, w!("WinDivert"), SERVICE_QUERY_STATUS) };
+    _ = unsafe { CloseServiceHandle(scm) };
+    let svc =
+        svc.inspect_err(|e| debug!("No service is good service. OpenService failed: {:?}", e))?;
+    info!("Touched WinDivert service");
 
-                        // I really dont know why, but just opening
-                        // the handle is not enough. Performing the
-                        // exact action executed by `sc query
-                        // windivert` resolves the bad state issue
-                        // described on the link above.
-                        let mut status = SERVICE_STATUS::default();
-                        let q = QueryServiceStatus(svc, &mut status);
-                        debug!(
-                            "OpenService ok, query={:?}, state={:?}",
-                            q, status.dwCurrentState
-                        );
-                        _ = CloseServiceHandle(svc);
-                    }
-                    Err(e) => {
-                        debug!("No service is good service. OpenService failed: {:?}", e);
-                    }
-                }
-                _ = CloseServiceHandle(scm);
-            }
-            Err(e) => debug!("OpenSCManager failed: {:?}", e),
-        }
-    }
+    // I really dont know why, but just opening the handle is not
+    // enough. Performing the exact action executed by `sc query
+    // windivert` resolves the bad state issue described on the link
+    // above.
+    let mut status = SERVICE_STATUS::default();
+    let q = unsafe { QueryServiceStatus(svc, &mut status) };
+    debug!(
+        "OpenService ok, query={:?}, state={:?}",
+        q, status.dwCurrentState
+    );
+    _ = unsafe { CloseServiceHandle(svc) };
+
+    Ok(())
 }
 
 /// Holds `Global\DPIBreak` until dropped.
