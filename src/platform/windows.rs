@@ -23,7 +23,6 @@ use crate::{opt, pkt};
 use anyhow::{Context, Result, bail};
 use log::{debug, info, warn};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
-use std::thread;
 use windivert::prelude::{WinDivertError, WinDivertRecvError, WinDivertShutdownMode};
 use windivert::{WinDivert, layer::NetworkLayer, prelude};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
@@ -177,38 +176,33 @@ pub fn install_ctrl_handler() {
 /// Touch windivert service to avoid Error 1058 on WinDivertOpen()
 /// See https://github.com/basil00/WinDivert/issues/406
 fn touch_windivert() {
+    _ = touch_windivert_1();
+}
+
+fn touch_windivert_1() -> windows::core::Result<()> {
     use windows::Win32::System::Services::*;
-    use windows::core::w;
 
-    unsafe {
-        match OpenSCManagerW(None, None, SC_MANAGER_CONNECT) {
-            Ok(scm) => {
-                match OpenServiceW(scm, w!("WinDivert"), SERVICE_QUERY_STATUS) {
-                    Ok(svc) => {
-                        info!("Touched WinDivert service");
+    let scm = unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT) }
+        .inspect_err(|e| debug!("OpenSCManager failed: {:?}", e))?;
+    let svc = unsafe { OpenServiceW(scm, w!("WinDivert"), SERVICE_QUERY_STATUS) };
+    _ = unsafe { CloseServiceHandle(scm) };
+    let svc =
+        svc.inspect_err(|e| debug!("No service is good service. OpenService failed: {:?}", e))?;
+    info!("Touched WinDivert service");
 
-                        // I really dont know why, but just opening
-                        // the handle is not enough. Performing the
-                        // exact action executed by `sc query
-                        // windivert` resolves the bad state issue
-                        // described on the link above.
-                        let mut status = SERVICE_STATUS::default();
-                        let q = QueryServiceStatus(svc, &mut status);
-                        debug!(
-                            "OpenService ok, query={:?}, state={:?}",
-                            q, status.dwCurrentState
-                        );
-                        _ = CloseServiceHandle(svc);
-                    }
-                    Err(e) => {
-                        debug!("No service is good service. OpenService failed: {:?}", e);
-                    }
-                }
-                _ = CloseServiceHandle(scm);
-            }
-            Err(e) => debug!("OpenSCManager failed: {:?}", e),
-        }
-    }
+    // I really dont know why, but just opening the handle is not
+    // enough. Performing the exact action executed by `sc query
+    // windivert` resolves the bad state issue described on the link
+    // above.
+    let mut status = SERVICE_STATUS::default();
+    let q = unsafe { QueryServiceStatus(svc, &mut status) };
+    debug!(
+        "OpenService ok, query={:?}, state={:?}",
+        q, status.dwCurrentState
+    );
+    _ = unsafe { CloseServiceHandle(svc) };
+
+    Ok(())
 }
 
 /// Holds `Global\DPIBreak` until dropped.
@@ -243,33 +237,33 @@ pub fn run() -> Result<()> {
 
     let mut buf = Vec::<u8>::with_capacity(super::PACKET_SIZE_CAP);
 
-    let sniff_thread = if opt::fake_autottl() {
-        let handle = open_recv_handle(
-            "!outbound and tcp and tcp.SrcPort == 443 and tcp.Syn and tcp.Ack",
-            prelude::WinDivertFlags::new().set_sniff(),
-        )?;
-        Some(thread::spawn(move || {
-            recv_loop!(handle, pkt => pkt::put_hop(&pkt.data));
-        }))
+    const CLIENTHELLO: &str = concat!(
+        "outbound and tcp and tcp.DstPort == 443",
+        " ",
+        "and tcp.Payload[0] == 22",
+        " ",
+        "and tcp.Payload[5] == 1 and !impostor"
+    );
+    // The WinDivert sniff handle does not guarantee ordering, so to
+    // make sure the ClientHello of a connection comes after its
+    // SYN/ACK, we must use the same recv handle.
+    const SYNACK: &str = "inbound and tcp and tcp.SrcPort == 443 and tcp.Syn and tcp.Ack";
+    let filter = if opt::fake_autottl() {
+        format!("({CLIENTHELLO}) or ({SYNACK})")
     } else {
-        None
+        CLIENTHELLO.to_string()
     };
-
-    let divert = open_recv_handle(
-        concat!(
-            "outbound and tcp and tcp.DstPort == 443",
-            " ",
-            "and tcp.Payload[0] == 22",
-            " ",
-            "and tcp.Payload[5] == 1 and !impostor"
-        ),
-        prelude::WinDivertFlags::new(),
-    )?;
+    let divert = open_recv_handle(&filter, prelude::WinDivertFlags::new())?;
 
     service::set_running();
     crate::splash!("{}", super::MESSAGE_AT_RUN);
 
     recv_loop!(divert, pkt => {
+        if !pkt.address.outbound() {
+            pkt::put_hop(&pkt.data);
+            divert.send(&pkt)?;
+            continue;
+        }
         crate::handle_packet!(
             &pkt.data,
             0,
@@ -279,11 +273,6 @@ pub fn run() -> Result<()> {
         )
     });
     drop(divert);
-    if let Some(jh) = sniff_thread
-        && jh.join().is_err()
-    {
-        warn!("join for sniff thread failed: thread paniced");
-    }
     cleanup_all();
     close_send_handle();
     if let Err(e) = windivert::WinDivert::uninstall() {

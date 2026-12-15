@@ -30,6 +30,11 @@ Linux:
 Windows:
 - winget installs the installer instead of the portable zip.
 
+### Fixed
+- `--fake-autottl`: closed a short race window where a ClientHello
+  arrived after its SYN/ACK but before the SYN/ACK was drained. The
+  hop was not found and the fake packet fell back to `--fake-ttl`.
+
 ## [DPIBreak v0.6.2] - 2026-07-15
 ### Changed
 Linux:
