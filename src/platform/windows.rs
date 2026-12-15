@@ -15,9 +15,7 @@
 // You should have received a copy of the GNU General Public License
 // along with DPIBreak. If not, see <https://www.gnu.org/licenses/>.
 
-mod gpg;
 pub mod service;
-pub mod update;
 
 use crate::{opt, pkt};
 use anyhow::{Context, Result, bail};

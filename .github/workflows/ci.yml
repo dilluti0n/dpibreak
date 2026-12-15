@@ -44,15 +44,15 @@ jobs:
         shell: pwsh
         run: ./scripts/fetch-windivert.ps1
       - name: build
-        run: cargo build --locked
+        run: cargo build --locked -p dpibreak -p dpibreak-tray
       - name: clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -p dpibreak -p dpibreak-tray -- -D warnings
       - name: test
         shell: pwsh
         run: |
           # test binaries link WinDivert.dll dynamically
           $env:PATH = "$env:GITHUB_WORKSPACE\WinDivert-2.2.2-A\x64;$env:PATH"
-          cargo test --locked
+          cargo test --locked -p dpibreak -p dpibreak-tray
 
   dist:
     uses: ./.github/workflows/dist.yml
