@@ -58,7 +58,7 @@ fn main_1() -> Result<()> {
     #[cfg(windows)]
     if opt::daemon() {
         return platform::windows::service::run();
-    } else {
+    } else if !opt::until_eof() {
         // A service gets CTRL_LOGOFF_EVENT whenever a user logs off.
         platform::windows::install_ctrl_handler();
     }

@@ -28,6 +28,12 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::core::w;
 
 pub fn pause() {
+    use std::io::IsTerminal;
+
+    // Run by another program, with nobody to press a key.
+    if !std::io::stdin().is_terminal() {
+        return;
+    }
     println!("Press any key to exit...");
 
     unsafe extern "C" {
@@ -171,6 +177,17 @@ pub fn install_ctrl_handler() {
     info!("cleanup handler installed");
 }
 
+/// For `--until-eof`: stop at the end of stdin, which also comes when
+/// the program that holds the other end dies, and tell it that we run.
+fn stop_at_eof() {
+    std::thread::spawn(|| {
+        _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        info!("end of stdin");
+        shutdown_all();
+    });
+    println!("running");
+}
+
 /// Touch windivert service to avoid Error 1058 on WinDivertOpen()
 /// See https://github.com/basil00/WinDivert/issues/406
 fn touch_windivert() {
@@ -254,6 +271,9 @@ pub fn run() -> Result<()> {
     let divert = open_recv_handle(&filter, prelude::WinDivertFlags::new())?;
 
     service::set_running();
+    if opt::until_eof() {
+        stop_at_eof();
+    }
     crate::splash!("{}", super::MESSAGE_AT_RUN);
 
     recv_loop!(divert, pkt => {
