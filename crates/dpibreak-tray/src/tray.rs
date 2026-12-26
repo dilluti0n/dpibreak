@@ -1,35 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Dilluti0n <hskimse1@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The icon follows the state of the service through
-//! NotifyServiceStatusChangeW, whose callbacks run as APCs on this
-//! thread while the message loop waits.
-//!
-//! The service is either running or not; the pending states leave the
-//! icon as it is until they end. While there is no service, the icon
-//! shows it as stopped, and the tray waits for the SCM to create one.
+//! The icon follows the status that the manager sends; see pipe.rs.
+//! Threads talk to the manager and post to the window here.
 
-use crate::service::{self, SERVICE};
+use crate::pipe::{self, State, Status};
 use crate::update;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_SERVICE_NOTIFY_CLIENT_LAGGING,
-    ERROR_SUCCESS, GetLastError, HANDLE, HINSTANCE, HLOCAL, HWND, LPARAM, LRESULT, LocalFree,
-    WIN32_ERROR, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, GetLastError, HANDLE, HINSTANCE, HWND,
+    LPARAM, LRESULT, WPARAM,
 };
+use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Services::{
-    CloseServiceHandle, NotifyServiceStatusChangeW, OpenSCManagerW, OpenServiceW,
-    QueryServiceStatus, SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE,
-    SERVICE_NOTIFY_2W, SERVICE_NOTIFY_CREATED, SERVICE_NOTIFY_DELETE_PENDING,
-    SERVICE_NOTIFY_RUNNING, SERVICE_NOTIFY_STATUS_CHANGE, SERVICE_NOTIFY_STOPPED,
-    SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATUS,
-};
-use windows::Win32::System::Threading::{
-    CreateMutexW, GetExitCodeProcess, INFINITE, WaitForSingleObject,
-};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
     NIN_SELECT, NINF_KEY, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
@@ -37,56 +24,45 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetSystemMetrics, HICON, IDYES, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW,
-    MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MESSAGEBOX_RESULT,
-    MESSAGEBOX_STYLE, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MWMO_ALERTABLE,
-    MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
-    PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
-    SM_CXSMICON, SW_SHOWNORMAL, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    DispatchMessageW, GetMessageW, GetSystemMetrics, HICON, IDYES, IMAGE_ICON, LR_DEFAULTCOLOR,
+    LoadImageW, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MESSAGEBOX_RESULT,
+    MESSAGEBOX_STYLE, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
+    SW_SHOWNORMAL, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenuEx, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_NULL,
-    WM_QUERYENDSESSION, WM_QUIT, WNDCLASSW, WS_OVERLAPPED,
+    WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
 };
-use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 /// Resource ids of the icons; see build.rs.
 const ICON_ON: u16 = 1;
 const ICON_OFF: u16 = 2;
-/// Posted by the callback for the service.
-const WM_SERVICE: u32 = WM_APP + 1;
-/// Posted by the callback for the SCM, when a service is created.
-const WM_SCM: u32 = WM_APP + 2;
+/// Posted when the status changes, with an `Option<Status>` in lParam.
+const WM_STATUS: u32 = WM_APP + 1;
 /// Sent by the shell on input to the icon.
-const WM_TRAY: u32 = WM_APP + 3;
+const WM_TRAY: u32 = WM_APP + 2;
 /// Posted when a check for an update ends, with a [`Checked`] in
 /// lParam.
-const WM_UPDATE: u32 = WM_APP + 4;
-/// Posted when a [`Job`] ends, with its exit code in wParam.
-const WM_DONE: u32 = WM_APP + 5;
+const WM_UPDATE: u32 = WM_APP + 3;
+/// Posted when a request to the manager ends, with a [`Done`] in
+/// lParam.
+const WM_DONE: u32 = WM_APP + 4;
 
 const ID_TOGGLE: usize = 1;
 const ID_UPDATE: usize = 2;
 const ID_EXIT: usize = 3;
 const ID_AUTOTTL: usize = 4;
 
-/// What runs elevated.
-#[derive(Clone, PartialEq)]
-enum Job {
-    On,
-    Off,
-    /// Off, and exit if it is done.
-    Exit,
-    /// Run the service with these arguments.
-    Apply(String),
-}
+const AUTOTTL: &str = "fake-autottl";
+/// How long to wait before trying to reach the manager again.
+const RETRY: Duration = Duration::from_secs(3);
+/// How long `/logon` waits for the manager, which starts at boot too.
+const LOGON_TIMEOUT: Duration = Duration::from_secs(60);
 
-impl Job {
-    fn params(&self) -> HSTRING {
-        match self {
-            Job::On => "/on".into(),
-            Job::Off | Job::Exit => "/off".into(),
-            Job::Apply(args) => format!("/apply {args}").into(),
-        }
-    }
+struct Done {
+    result: anyhow::Result<()>,
+    /// Whether to exit if it is done.
+    exit: bool,
 }
 
 type Checked = anyhow::Result<Option<update::Setup>>;
@@ -97,32 +73,24 @@ static WM_TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
 struct Tray {
     hwnd: HWND,
-    scm: SC_HANDLE,
-    /// None while there is no service.
-    service: Option<SC_HANDLE>,
-    /// Must stay in place while a notification is pending.
-    notify: Box<SERVICE_NOTIFY_2W>,
-    /// The same, for the creation of a service.
-    scm_notify: Box<SERVICE_NOTIFY_2W>,
-    /// Whether scm_notify is pending.
-    scm_armed: bool,
-    running: bool,
+    /// None while the manager cannot be reached.
+    status: Option<Status>,
     /// Whether a check for an update is under way.
     checking: bool,
-    /// The job that runs elevated, if any.
-    job: Option<Job>,
+    /// Whether a request to the manager is.
+    busy: bool,
     on: HICON,
     off: HICON,
 }
 
-thread_local! {
-    static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+impl Tray {
+    fn state(&self) -> Option<State> {
+        self.status.as_ref().map(|s| s.state)
+    }
 }
 
-fn query_running(service: SC_HANDLE) -> Option<bool> {
-    let mut status = SERVICE_STATUS::default();
-    unsafe { QueryServiceStatus(service, &mut status) }.ok()?;
-    Some(status.dwCurrentState == SERVICE_RUNNING)
+thread_local! {
+    static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
 }
 
 fn notify_icon(t: &Tray, message: NOTIFY_ICON_MESSAGE, tip: &str) {
@@ -132,26 +100,33 @@ fn notify_icon(t: &Tray, message: NOTIFY_ICON_MESSAGE, tip: &str) {
         uID: 1,
         uFlags: NIF_ICON | NIF_TIP | NIF_SHOWTIP | NIF_MESSAGE,
         uCallbackMessage: WM_TRAY,
-        hIcon: if t.running { t.on } else { t.off },
+        hIcon: if t.state() == Some(State::On) {
+            t.on
+        } else {
+            t.off
+        },
         ..Default::default()
     };
-    for (d, s) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
+    // Leave the nul at the end.
+    let len = data.szTip.len() - 1;
+    for (d, s) in data.szTip[..len].iter_mut().zip(tip.encode_utf16()) {
         *d = s;
     }
     // Fails if Explorer is not up yet; TaskbarCreated adds it then.
     _ = unsafe { Shell_NotifyIconW(message, &data) };
 }
 
-/// Show the state of the service on the icon.
+/// Show the status on the icon.
 fn show(t: &Tray) {
-    let tip = if t.service.is_none() {
-        "DPIBreak: service not installed"
-    } else if t.running {
-        "DPIBreak: running"
-    } else {
-        "DPIBreak: stopped"
+    let tip = match &t.status {
+        None => "DPIBreak: service not running".into(),
+        Some(s) => match s.state {
+            State::On => "DPIBreak: on".into(),
+            State::Off => "DPIBreak: off".into(),
+            State::Failed => format!("DPIBreak: failed: {}", s.error),
+        },
     };
-    notify_icon(t, NIM_MODIFY, tip);
+    notify_icon(t, NIM_MODIFY, &tip);
 }
 
 /// The shell keeps the tooltip the icon is first added with as its
@@ -180,167 +155,35 @@ fn hide(t: &Tray) {
     _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
 }
 
-/// Post `msg` to the window the notification `param` is for.
-unsafe fn post(param: *const c_void, msg: u32) {
-    let notify = unsafe { &*(param as *const SERVICE_NOTIFY_2W) };
-    _ = unsafe { PostMessageW(Some(HWND(notify.pContext)), msg, WPARAM(0), LPARAM(0)) };
+/// Post `msg` with `value` from another thread; [`take`] gets it.
+fn post<T>(hwnd: usize, msg: u32, value: T) {
+    let value = Box::into_raw(Box::new(value));
+    let hwnd = HWND(hwnd as *mut c_void);
+    if unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(value as isize)) }.is_err() {
+        drop(unsafe { Box::from_raw(value) });
+    }
 }
 
-unsafe extern "system" fn notified(param: *const c_void) {
-    unsafe { post(param, WM_SERVICE) };
+/// Safety: `lparam` must be that of a message that [`post`] posted with
+/// a `T`.
+unsafe fn take<T>(lparam: LPARAM) -> T {
+    *unsafe { Box::from_raw(lparam.0 as *mut T) }
 }
 
-unsafe extern "system" fn created(param: *const c_void) {
-    unsafe { post(param, WM_SCM) };
-}
-
-/// Open the SCM again, as it asks when the notifications lag behind.
-fn reopen_scm(t: &mut Tray) -> bool {
-    let access = SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE;
-    let Ok(scm) = (unsafe { OpenSCManagerW(None, None, access) }) else {
-        return false;
-    };
-    _ = unsafe { CloseServiceHandle(t.scm) };
-    t.scm = scm;
-    true
-}
-
-/// Wait for the SCM to create a service, unless already waiting.
-/// False if it does not let us.
-fn arm(t: &mut Tray) -> bool {
-    while !t.scm_armed {
-        *t.scm_notify = SERVICE_NOTIFY_2W {
-            dwVersion: SERVICE_NOTIFY_STATUS_CHANGE,
-            pfnNotifyCallback: Some(created),
-            pContext: t.hwnd.0,
-            ..Default::default()
-        };
-        let err =
-            unsafe { NotifyServiceStatusChangeW(t.scm, SERVICE_NOTIFY_CREATED, &*t.scm_notify) };
-        match WIN32_ERROR(err) {
-            ERROR_SUCCESS => t.scm_armed = true,
-            ERROR_SERVICE_NOTIFY_CLIENT_LAGGING if reopen_scm(t) => {}
-            _ => return false,
+/// Follow the status on another thread, which posts WM_STATUS.
+fn follow(hwnd: HWND) {
+    let hwnd = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        loop {
+            if let Ok(mut watch) = pipe::watch() {
+                while let Ok(status) = watch.next() {
+                    post(hwnd, WM_STATUS, Some(status));
+                }
+                post(hwnd, WM_STATUS, None::<Status>);
+            }
+            std::thread::sleep(RETRY);
         }
-    }
-    true
-}
-
-/// Show the service as gone and wait for another. The wait is armed
-/// before the handle is closed, as the SCM does not delete the service
-/// while it is open, so its creation again is not missed. False if the
-/// tray cannot follow the SCM.
-fn gone(t: &mut Tray) -> bool {
-    let armed = arm(t);
-    if let Some(service) = t.service.take() {
-        _ = unsafe { CloseServiceHandle(service) };
-    }
-    t.running = false;
-    show(t);
-    armed
-}
-
-/// Open the service again and read its state, as the SCM asks when
-/// the notifications lag behind. False if it is gone.
-fn reopen(t: &mut Tray) -> bool {
-    let Ok(service) = (unsafe { OpenServiceW(t.scm, SERVICE, SERVICE_QUERY_STATUS) }) else {
-        return false;
-    };
-    if let Some(old) = t.service.replace(service) {
-        _ = unsafe { CloseServiceHandle(old) };
-    }
-    let Some(running) = query_running(service) else {
-        return false;
-    };
-    t.running = running;
-    show(t);
-    true
-}
-
-/// Wait for the service to leave the state shown, or to be deleted.
-/// False if the tray cannot follow the SCM.
-fn watch(t: &mut Tray) -> bool {
-    loop {
-        let Some(service) = t.service else {
-            return true;
-        };
-        let state = if t.running {
-            SERVICE_NOTIFY_STOPPED
-        } else {
-            SERVICE_NOTIFY_RUNNING
-        };
-        *t.notify = SERVICE_NOTIFY_2W {
-            dwVersion: SERVICE_NOTIFY_STATUS_CHANGE,
-            pfnNotifyCallback: Some(notified),
-            pContext: t.hwnd.0,
-            ..Default::default()
-        };
-        let err = unsafe {
-            NotifyServiceStatusChangeW(service, state | SERVICE_NOTIFY_DELETE_PENDING, &*t.notify)
-        };
-        match WIN32_ERROR(err) {
-            ERROR_SUCCESS => return true,
-            ERROR_SERVICE_NOTIFY_CLIENT_LAGGING if reopen(t) => {}
-            _ => return gone(t),
-        }
-    }
-}
-
-/// Look for the service, and follow it if there is one. The creation
-/// of one is armed first, so that it is not missed in between. False if
-/// the tray cannot follow the SCM.
-fn find(t: &mut Tray) -> bool {
-    if !arm(t) {
-        return false;
-    }
-    let Ok(service) = (unsafe { OpenServiceW(t.scm, SERVICE, SERVICE_QUERY_STATUS) }) else {
-        show(t);
-        return true;
-    };
-    t.service = Some(service);
-    let Some(running) = query_running(service) else {
-        return gone(t);
-    };
-    t.running = running;
-    show(t);
-    watch(t)
-}
-
-/// Handle WM_SERVICE. False if the tray cannot follow the SCM.
-fn on_service(t: &mut Tray) -> bool {
-    let n = &*t.notify;
-    let status = WIN32_ERROR(n.dwNotificationStatus);
-    let deleted = n.dwNotificationTriggered & SERVICE_NOTIFY_DELETE_PENDING.0 != 0;
-    let running = n.ServiceStatus.dwCurrentState == SERVICE_RUNNING;
-    match status {
-        ERROR_SUCCESS if !deleted => {
-            t.running = running;
-            show(t);
-        }
-        ERROR_SERVICE_NOTIFY_CLIENT_LAGGING if reopen(t) => {}
-        _ => return gone(t),
-    }
-    watch(t)
-}
-
-/// Handle WM_SCM. False if the tray cannot follow the SCM.
-fn on_scm(t: &mut Tray) -> bool {
-    t.scm_armed = false;
-    let n = &mut *t.scm_notify;
-    if !n.pszServiceNames.is_null() {
-        _ = unsafe { LocalFree(Some(HLOCAL(n.pszServiceNames.0.cast()))) };
-        n.pszServiceNames = PWSTR::null();
-    }
-    match WIN32_ERROR(n.dwNotificationStatus) {
-        ERROR_SUCCESS => {}
-        ERROR_SERVICE_NOTIFY_CLIENT_LAGGING if reopen_scm(t) => {}
-        _ => return false,
-    }
-    // Found in between by find; gone arms again.
-    if t.service.is_some() {
-        return true;
-    }
-    find(t)
+    });
 }
 
 /// Run `f` on the tray, unless the window is not set up yet or is
@@ -354,41 +197,47 @@ fn message(hwnd: Option<HWND>, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBO
     unsafe { MessageBoxW(hwnd, &HSTRING::from(text), w!("DPIBreak"), style) }
 }
 
+/// Show why something failed: on stderr if there is one, as when another
+/// program runs us, or else in a message box.
+pub fn report(text: &str) {
+    let stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    if stderr.is_ok_and(|h| !h.is_invalid() && !h.0.is_null()) {
+        eprintln!("dpibreak-tray: {text}");
+    } else {
+        message(None, text, MB_ICONWARNING);
+    }
+}
+
 fn menu(hwnd: HWND, x: i32, y: i32) {
-    let Some((checking, busy_job, ours, running, args)) = with_tray(|t| {
-        let ours = service::ours(t.scm);
-        let args = service::args(t.scm);
-        (t.checking, t.job.is_some(), ours, t.running, args)
-    }) else {
+    let Some((checking, busy, status)) = with_tray(|t| (t.checking, t.busy, t.status.clone()))
+    else {
         return;
     };
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
-    let busy = |b: bool| if b { MF_STRING | MF_GRAYED } else { MF_STRING };
+    let enabled = |b: bool| if b { MF_STRING } else { MF_STRING | MF_GRAYED };
+    let state = status.as_ref().map(|s| s.state);
+    let ready = enabled(status.is_some() && !busy);
 
-    // A stopped service, or none, is off.
-    let (label, toggle) = if ours.is_some() && running {
-        (w!("Turn off"), Job::Off)
+    let (label, toggle) = if state == Some(State::On) {
+        (w!("Turn off"), "off")
     } else {
-        (w!("Turn on"), Job::On)
+        (w!("Turn on"), "on")
     };
-    // A service of another copy is left alone.
-    let flags = busy(busy_job || ours == Some(false));
-    _ = unsafe { AppendMenuW(menu, flags, ID_TOGGLE, label) };
-    let args = args.unwrap_or_else(|| service::ARGS.into());
-    let autottl = service::has_autottl(&args);
+    _ = unsafe { AppendMenuW(menu, ready, ID_TOGGLE, label) };
+    let autottl = status.is_some_and(|s| s.options.contains(&format!("{AUTOTTL}=true")));
     let checked = if autottl { MF_CHECKED } else { MF_STRING };
     let label = w!("Fake packets (auto TTL)");
-    _ = unsafe { AppendMenuW(menu, flags | checked, ID_AUTOTTL, label) };
+    _ = unsafe { AppendMenuW(menu, ready | checked, ID_AUTOTTL, label) };
     _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, None) };
     let label = if checking {
         w!("Checking for updates...")
     } else {
         w!("Check for updates")
     };
-    _ = unsafe { AppendMenuW(menu, busy(checking), ID_UPDATE, label) };
-    _ = unsafe { AppendMenuW(menu, busy(busy_job), ID_EXIT, w!("Exit")) };
+    _ = unsafe { AppendMenuW(menu, enabled(!checking), ID_UPDATE, label) };
+    _ = unsafe { AppendMenuW(menu, enabled(!busy), ID_EXIT, w!("Exit")) };
 
     // So that the menu closes when clicked away from.
     _ = unsafe { SetForegroundWindow(hwnd) };
@@ -398,11 +247,13 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
     _ = unsafe { DestroyMenu(menu) };
 
     match id.0 as usize {
-        ID_TOGGLE => start(hwnd, toggle),
-        ID_AUTOTTL => start(hwnd, Job::Apply(service::with_autottl(&args, !autottl))),
+        ID_TOGGLE => request(hwnd, toggle.into(), false),
+        ID_AUTOTTL => request(hwnd, format!("set {AUTOTTL}={}", !autottl), false),
         ID_UPDATE if with_tray(|t| t.checking = true).is_some() => check(hwnd),
-        // Off first, unless the service is not ours to turn off.
-        ID_EXIT if ours == Some(true) => start(hwnd, Job::Exit),
+        // Exit turns it off too, if there is anything to turn off.
+        ID_EXIT if matches!(state, Some(State::On | State::Failed)) => {
+            request(hwnd, "off".into(), true);
+        }
         ID_EXIT => {
             _ = unsafe { DestroyWindow(hwnd) };
         }
@@ -410,55 +261,27 @@ fn menu(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
-/// Run `job` elevated, unless another runs.
-fn start(hwnd: HWND, job: Job) {
-    let params = job.params();
-    let free = with_tray(|t| t.job.is_none() && t.job.replace(job).is_none());
-    if free != Some(true) {
+/// Ask the manager on another thread, which posts WM_DONE.
+fn request(hwnd: HWND, line: String, exit: bool) {
+    if with_tray(|t| std::mem::replace(&mut t.busy, true)) != Some(false) {
         return;
     }
-    match elevate(hwnd, PCWSTR(params.as_ptr())) {
-        Ok(Some(process)) => wait_job(hwnd, process),
-        Ok(None) => {
-            with_tray(|t| t.job = None);
-        }
-        Err(e) => {
-            with_tray(|t| t.job = None);
-            let text = format!("Cannot run DPIBreak elevated:\n\n{e:#}");
-            message(Some(hwnd), &text, MB_ICONWARNING);
-        }
-    }
-}
-
-/// Wait for a job on another thread, which posts WM_DONE.
-fn wait_job(hwnd: HWND, process: HANDLE) {
-    let (hwnd, process) = (hwnd.0 as usize, process.0 as usize);
+    let hwnd = hwnd.0 as usize;
     std::thread::spawn(move || {
-        let process = HANDLE(process as *mut c_void);
-        let mut code = 1;
-        unsafe {
-            WaitForSingleObject(process, INFINITE);
-            _ = GetExitCodeProcess(process, &mut code);
-            _ = CloseHandle(process);
-            _ = PostMessageW(
-                Some(HWND(hwnd as *mut c_void)),
-                WM_DONE,
-                WPARAM(code as usize),
-                LPARAM(0),
-            );
-        }
+        let result = pipe::request(&line);
+        post(hwnd, WM_DONE, Done { result, exit });
     });
 }
 
-/// Run `job`, elevated with `/on`, `/off` or `/apply`, and return
-/// the exit code. It shows why it fails, as the tray does not.
-pub fn elevated(job: impl FnOnce() -> anyhow::Result<()>, what: &str) -> i32 {
-    match job() {
-        Ok(()) => 0,
+fn on_done(hwnd: HWND, done: Done) {
+    with_tray(|t| t.busy = false);
+    match done.result {
+        Ok(()) if done.exit => {
+            _ = unsafe { DestroyWindow(hwnd) };
+        }
+        Ok(()) => {}
         Err(e) => {
-            let text = format!("Cannot {what} DPIBreak:\n\n{e:#}");
-            message(None, &text, MB_ICONWARNING);
-            1
+            message(Some(hwnd), &format!("{e:#}"), MB_ICONWARNING);
         }
     }
 }
@@ -466,20 +289,7 @@ pub fn elevated(job: impl FnOnce() -> anyhow::Result<()>, what: &str) -> i32 {
 /// Check for an update on another thread, which posts WM_UPDATE.
 fn check(hwnd: HWND) {
     let hwnd = hwnd.0 as usize;
-    std::thread::spawn(move || {
-        let checked = Box::into_raw(Box::new(update::check()));
-        let posted = unsafe {
-            PostMessageW(
-                Some(HWND(hwnd as *mut c_void)),
-                WM_UPDATE,
-                WPARAM(0),
-                LPARAM(checked as isize),
-            )
-        };
-        if posted.is_err() {
-            drop(unsafe { Box::from_raw(checked) });
-        }
-    });
+    std::thread::spawn(move || post(hwnd, WM_UPDATE, update::check()));
 }
 
 fn on_update(hwnd: HWND, checked: Checked) {
@@ -563,15 +373,12 @@ pub fn update() {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        WM_SERVICE | WM_SCM => {
-            let handle = if msg == WM_SERVICE {
-                on_service
-            } else {
-                on_scm
-            };
-            if with_tray(handle) == Some(false) {
-                _ = unsafe { DestroyWindow(hwnd) };
-            }
+        WM_STATUS => {
+            let status = unsafe { take::<Option<Status>>(lparam) };
+            with_tray(|t| {
+                t.status = status;
+                show(t);
+            });
         }
         WM_TRAY => {
             let event = (lparam.0 & 0xffff) as u32;
@@ -582,16 +389,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 menu(hwnd, x, y);
             }
         }
-        WM_UPDATE => {
-            let checked = unsafe { Box::from_raw(lparam.0 as *mut Checked) };
-            on_update(hwnd, *checked);
-        }
-        WM_DONE => {
-            let job = with_tray(|t| t.job.take()).flatten();
-            if job == Some(Job::Exit) && wparam.0 == 0 {
-                _ = unsafe { DestroyWindow(hwnd) };
-            }
-        }
+        WM_UPDATE => on_update(hwnd, unsafe { take::<Checked>(lparam) }),
+        WM_DONE => on_done(hwnd, unsafe { take::<Done>(lparam) }),
         // Let the Restart Manager of the installer close us.
         WM_QUERYENDSESSION => return LRESULT(1),
         WM_ENDSESSION => {
@@ -602,10 +401,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_DESTROY => {
             if let Some(t) = TRAY.take() {
                 hide(&t);
-                if let Some(service) = t.service {
-                    _ = unsafe { CloseServiceHandle(service) };
-                }
-                _ = unsafe { CloseServiceHandle(t.scm) };
             }
             unsafe { PostQuitMessage(0) };
         }
@@ -633,8 +428,21 @@ fn load_icon(instance: HINSTANCE, id: u16) -> HICON {
     icon.map_or(HICON::default(), |h| HICON(h.0))
 }
 
-pub fn run() {
-    if crate::unelevate::restart() {
+/// Whether DPIBreak is off, waiting for the manager to say so.
+fn is_off() -> bool {
+    let start = Instant::now();
+    while start.elapsed() < LOGON_TIMEOUT {
+        if let Ok(status) = pipe::watch().and_then(|mut w| w.next()) {
+            return status.state == State::Off;
+        }
+        std::thread::sleep(RETRY);
+    }
+    false
+}
+
+/// Show the icon; at logon, only if DPIBreak is on.
+pub fn run(logon: bool) {
+    if crate::unelevate::restart() || (logon && is_off()) {
         return;
     }
     // One per session. The handle is left to close at exit.
@@ -642,11 +450,6 @@ pub fn run() {
     if mutex.is_err() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return;
     }
-
-    let access = SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE;
-    let Ok(scm) = (unsafe { OpenSCManagerW(None, None, access) }) else {
-        return;
-    };
 
     let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
         return;
@@ -687,42 +490,21 @@ pub fn run() {
         return;
     };
 
-    let mut t = Tray {
+    let t = Tray {
         hwnd,
-        scm,
-        service: None,
-        notify: Box::default(),
-        scm_notify: Box::default(),
-        scm_armed: false,
-        running: false,
+        status: None,
         checking: false,
-        job: None,
+        busy: false,
         on: load_icon(instance, ICON_ON),
         off: load_icon(instance, ICON_OFF),
     };
     add(&t);
-    let ok = find(&mut t);
     TRAY.set(Some(t));
-    if !ok {
-        _ = unsafe { DestroyWindow(hwnd) };
-    }
+    follow(hwnd);
 
     let mut msg = MSG::default();
-    loop {
-        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-            if msg.message == WM_QUIT {
-                return;
-            }
-            unsafe { DispatchMessageW(&msg) };
-        }
-        // Alertable, so that the notification callbacks run here.
-        unsafe {
-            MsgWaitForMultipleObjectsEx(
-                None,
-                INFINITE,
-                QS_ALLINPUT,
-                MWMO_ALERTABLE | MWMO_INPUTAVAILABLE,
-            )
-        };
+    // 0 for WM_QUIT, -1 for an error.
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        unsafe { DispatchMessageW(&msg) };
     }
 }
