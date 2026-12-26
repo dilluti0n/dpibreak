@@ -162,11 +162,11 @@ Aliases:
 .B \-\-no\-splash
 Disable splash messages at startup.
 .TP
-.B \-\-update
-Windows only. Update DPIBreak to the latest release and exit. It
-checks the release against its signature, then runs the new installer
-if DPIBreak was installed with the installer; otherwise it only says
-that a new release is available.
+.B \-\-until\-eof
+Windows only. For programs that run DPIBreak: print a line
+.RB \(dq running \(dq
+once it runs, and stop at the end of the standard input. Implies
+.BR \-\-no\-splash .
 .TP
 
 .BR \-h ", " \-\-help

@@ -7,12 +7,13 @@ $BuildTarget = "x86_64-pc-windows-msvc"
 
 $ReleaseDir = Join-Path $PSScriptRoot "target" $BuildTarget "release"
 $WinDivertDir = Join-Path $PSScriptRoot "WinDivert-2.2.2-A" "x64"
+# Only in the installer, which starts it at logon.
+$TrayExe = Join-Path $ReleaseDir "dpibreak-tray.exe"
 
 $Package = (cargo metadata --format-version=1 --no-deps | ConvertFrom-Json).packages `
     | Where-Object { $_.name -eq $ProgramName }
 $ProjectVersion = $Package.version
 $ProjectHomepage = $Package.homepage
-$ProjectDescription = $Package.description
 $SourceDateEpoch = git log -1 --format=%ct
 
 $DistDir = Join-Path $PSScriptRoot "dist"
@@ -42,7 +43,7 @@ $DistElems = @(
 
 & (Join-Path $PSScriptRoot "scripts" "fetch-windivert.ps1")
 
-cargo build --release --locked --target "$BuildTarget"
+cargo build --release --locked --target "$BuildTarget" -p dpibreak -p dpibreak-tray
 if ($LASTEXITCODE -ne 0) {
     throw "cargo build failed with exit code $LASTEXITCODE"
 }
@@ -90,7 +91,7 @@ if (-not $Iscc) {
 }
 if ($Iscc) {
     & $Iscc /Q "/DAppVersion=$ProjectVersion" "/DAppURL=$ProjectHomepage" `
-        "/DAppDescription=$ProjectDescription" "/DDistDir=$DistPath" `
+        "/DDistDir=$DistPath" "/DTrayExe=$TrayExe" `
         (Join-Path $PSScriptRoot "res" "dpibreak.iss")
     if ($LASTEXITCODE -ne 0) {
         throw "ISCC failed with exit code $LASTEXITCODE"

@@ -9,7 +9,14 @@
 
 use anyhow::{Result, anyhow, bail, ensure};
 use windows::Win32::Foundation::{NTSTATUS, STATUS_SUCCESS};
-use windows::Win32::Security::Cryptography::*;
+use windows::Win32::Security::Cryptography::{
+    BCRYPT_ALG_HANDLE, BCRYPT_ECCKEY_BLOB, BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P384_ALGORITHM,
+    BCRYPT_ECDSA_PUBLIC_P384_MAGIC, BCRYPT_FLAGS, BCRYPT_HASH_HANDLE, BCRYPT_HASH_LENGTH,
+    BCRYPT_KEY_HANDLE, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS, BCRYPT_SHA256_ALGORITHM,
+    BCRYPT_SHA384_ALGORITHM, BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash,
+    BCryptDestroyKey, BCryptFinishHash, BCryptGetProperty, BCryptHashData, BCryptImportKeyPair,
+    BCryptOpenAlgorithmProvider, BCryptVerifySignature,
+};
 use windows::core::PCWSTR;
 
 /// Public point (0x04 || X || Y) of the release signing subkey

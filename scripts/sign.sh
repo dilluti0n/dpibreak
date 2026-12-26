@@ -1,7 +1,7 @@
 #!/bin/bash
 
 REPO="dilluti0n/dpibreak"
-# The signing subkey that src/platform/windows/gpg.rs checks.
+# The signing subkey that crates/dpibreak-tray/src/gpg.rs checks.
 GPG_KEY="D94F9BFF67274BCE956B98428B37689AEB8B1DB2!"
 FILE="sha256sum.txt"
 SIG_FILE="$FILE.sig"
