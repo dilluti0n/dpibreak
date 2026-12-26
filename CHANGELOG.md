@@ -13,8 +13,11 @@ Android:
 
 Windows:
 - Installer (`dpibreak-*-x86_64-pc-windows-msvc-setup.exe`). It adds
-  DPIBreak to the PATH, and an icon in the notification area that shows
-  the Windows service and turns it on and off, to start at boot.
+  DPIBreak to the PATH, and an icon in the notification area that turns
+  it on and off without elevation. Once on, it also runs at boot.
+- `dpibreak-tray.exe /on`, `/off` and `/set NAME=VALUE...`, for other
+  programs to do the same.
+- `--until-eof`, for programs that run DPIBreak.
 - Check for updates from the menu of the notification area icon, to
   update an installed copy to the latest release. The release is
   checked against its GPG signature.
