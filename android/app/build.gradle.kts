@@ -88,6 +88,10 @@ abstract class BuildDpibreak @Inject constructor(private val exec: ExecOperation
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
+    // See dpibreakRustc in gradle.properties.
+    @get:Input
+    abstract val rustc: Property<String>
+
     init {
         // make and cargo decide what is up to date.
         outputs.upToDateWhen { false }
@@ -101,6 +105,7 @@ abstract class BuildDpibreak @Inject constructor(private val exec: ExecOperation
         exec.exec {
             workingDir = src
             commandLine("make", "build", "BUILD_TARGET=$target")
+            environment("RUSTC_VERSION", rustc.get())
         }
         val dir = outputDir.get().dir("arm64-v8a").asFile
         dir.mkdirs()
@@ -110,6 +115,7 @@ abstract class BuildDpibreak @Inject constructor(private val exec: ExecOperation
 
 val buildDpibreak = tasks.register<BuildDpibreak>("buildDpibreak") {
     sourceDir.set(dpibreakDir)
+    rustc.set(providers.gradleProperty("dpibreakRustc"))
 }
 
 /**

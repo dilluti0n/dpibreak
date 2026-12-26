@@ -26,8 +26,12 @@ jobs:
         with:
           # For the latest tag.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Read Rustc version
+        id: rustc
+        run: echo "version=$(sed -n 's/^dpibreakRustc=//p' android/gradle.properties)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.rustc.outputs.version }}
           targets: aarch64-unknown-linux-musl
           components: llvm-tools
       - uses: Swatinem/rust-cache@v2

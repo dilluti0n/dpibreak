@@ -1,0 +1,15 @@
+DPIBreak allows you to access blocked HTTPS sites by manipulating a
+tiny bit of outgoing packets.
+
+Unlike a VPN, nothing goes through a remote server, so it does not
+affect your internet speed. It does not encrypt traffic or hide your IP
+address either.
+
+Unlike similar apps, it does not use the Android VPN API, so <b>root is
+required</b>. Other apps do not know it is running, and the bypass
+applies system-wide. It also runs apart from the app, so you can close
+the app once it is on. To stop it, open the app again and turn it off.
+
+DPIBreak is cross-platform. The app runs the same binary as the Linux
+build. See also DPIBreak for Windows and Linux:
+https://dilluti0n.com/dpibreak/

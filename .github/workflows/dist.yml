@@ -47,6 +47,44 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Crates to build offline from the source, for distro packaging.
+  vendor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-vendor-filterer
+
+      - name: Build vendor tarball
+        run: |
+          ver=$(cargo metadata --no-deps --format-version=1 \
+                | jq -r '.packages[] | select(.name == "dpibreak") | .version')
+          tarball="dpibreak-$ver-vendor.tar.xz"
+          cargo vendor-filterer --platform='*-unknown-linux-*' vendor
+          mkdir -p dist
+          tar --sort=name \
+              --mtime="@$(git log -1 --format=%ct)" \
+              --owner=0 --group=0 --numeric-owner \
+              -cJf "dist/$tarball" vendor
+          cd dist && sha256sum "$tarball" > "$tarball.sha256"
+
+      - name: Check vendor tarball
+        run: |
+          cargo build --locked --offline \
+              --config 'source.crates-io.replace-with="vendored"' \
+              --config 'source.vendored.directory="vendor"'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-dist-vendor
+          path: |
+            dist/*.tar.xz
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
   windows:
     runs-on: windows-latest
     steps:

@@ -44,20 +44,12 @@ cd "$WORKDIR"
 
 gh release download "$TAG" -R "$REPO" -p "$FILE" -p "$UNSIGNED" || die "Fail to download $TAG from $REPO"
 
-# Build the APK here with the Rustc that CI did, which is in the Android
-# buildinfo of the release note as "- **Rustc**: rustc 1.98.1 (...)".
-# RUSTC_VERSION is read by the Makefile, which the Android build runs.
-rustc=$(gh release view "$TAG" -R "$REPO" --json body -q .body \
-            | awk '/^### .*-android\.buildinfo/ { f = 1 }
-                   f && /\*\*Rustc\*\*/ { sub(/.*\*\*Rustc\*\*: */, ""); print; exit }')
-[ -n "$rustc" ] || die "Fail to find Rustc in the Android buildinfo of $TAG"
-if [ "$(rustc --version)" != "$rustc" ]; then
-    RUSTC_VERSION=$(echo "$rustc" | cut -d ' ' -f 2)
-    export RUSTC_VERSION
-fi
+# The build uses the Rustc of dpibreakRustc in android/gradle.properties,
+# as CI did.
 git -C "$ROOT" worktree add -q --detach "$WORKDIR/src" "$TAG" || die
+rustc=$(sed -n 's/^dpibreakRustc=//p' src/android/gradle.properties)
 (cd src/android && ANDROID_HOME="$SDK" ./gradlew --no-daemon -q assembleRelease) \
-    || die "Fail to build $TAG with $rustc"
+    || die "Fail to build $TAG with Rustc $rustc"
 built=src/android/app/build/outputs/apk/release/app-release-unsigned.apk
 cmp -s "$built" "$UNSIGNED" || {
     diff <(unzip -v "$UNSIGNED" | awk '{ print $7, $8 }') \
@@ -65,8 +57,12 @@ cmp -s "$built" "$UNSIGNED" || {
     die "$UNSIGNED differs from the one built here"
 }
 
+# Leave the APK as built but for the signing block, so that F-Droid
+# can copy the signature onto its own build with apksigcopier. minSdk
+# is 26, so the v1 (JAR) signature is not needed.
 # apksigner asks for the password.
 "$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias "$KEY_ALIAS" \
+    --v1-signing-enabled false --alignment-preserved true \
     --out "$APK" "$UNSIGNED" || die "Fail to sign $UNSIGNED"
 "$APKSIGNER" verify "$APK" || die "Fail to verify $APK"
 sha256sum "$APK" >> "$FILE"
